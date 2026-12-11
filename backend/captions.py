@@ -1,3 +1,4 @@
+from llm_cfg import llm_key, model_for
 import os
 import re
 import uuid
@@ -10,8 +11,8 @@ LAST: dict = {}
 
 
 async def read_caption(b64: str) -> str:
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"cap-{uuid.uuid4()}", system_message=PROMPT) \
-        .with_model("gemini", "gemini-2.5-flash")
+    chat = LlmChat(api_key=llm_key(), session_id=f"cap-{uuid.uuid4()}", system_message=PROMPT) \
+        .with_model(*model_for("gemini", "gemini-2.5-flash"))
     r = await chat.send_message(UserMessage(text="Текст субтитров:", file_contents=[ImageContent(image_base64=b64)]))
     t = " ".join(str(r or "").replace('"', " ").split())
     return "" if len(t) < 2 or re.fullmatch(r"(пусто|нет|none|empty)\.?", t, re.I) else t

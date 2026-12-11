@@ -1,3 +1,4 @@
+from llm_cfg import stt_key
 import uuid
 import asyncio
 from typing import List, Optional, Annotated
@@ -194,7 +195,7 @@ async def voice_audio(channel_id: str = Form(...), lang: str = Form("ru-RU"), fi
     buf = io.BytesIO(data)
     ext = (file.filename or "").rsplit(".", 1)[-1].lower()
     buf.name = f"chunk.{ext if ext in ('webm', 'mp3', 'wav', 'm4a', 'mp4', 'ogg') else 'webm'}"
-    stt = OpenAISpeechToText(api_key=os.environ["EMERGENT_LLM_KEY"])
+    stt = OpenAISpeechToText(api_key=stt_key())
     try:
         r = await stt.transcribe(file=buf, model="whisper-1", response_format="verbose_json", language=lang.split("-")[0],
                                  prompt=WHISPER_PROMPT, timestamp_granularities=["segment"])

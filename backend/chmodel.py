@@ -1,4 +1,5 @@
 """Per-channel AI memory: learned style + user corrections, injected into the signal parser for that channel."""
+from llm_cfg import llm_key, model_for
 import json
 import os
 import uuid
@@ -38,7 +39,7 @@ def prompt_addon(m: dict | None) -> str:
 
 
 def _llm(system: str) -> LlmChat:
-    return LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"chm-{uuid.uuid4()}", system_message=system).with_model("openai", "gpt-5.4-mini")
+    return LlmChat(api_key=llm_key(), session_id=f"chm-{uuid.uuid4()}", system_message=system).with_model(*model_for("openai", "gpt-5.4-mini"))
 
 
 STYLE_SYS = """Ты изучаешь Telegram-канал с сигналами бинарных опционов. По примерам сообщений и исправлениям пользователя

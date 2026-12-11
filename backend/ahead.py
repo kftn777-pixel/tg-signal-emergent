@@ -1,5 +1,6 @@
 """«Чтение заранее»: ИИ понимает сообщение канала по смыслу вместе с предыдущими сообщениями и выдаёт
 текущую/будущую сделку и план «если зайдёт / не зайдёт» — в формате сессионного парсера."""
+from llm_cfg import llm_key, model_for
 import os
 import re
 import uuid
@@ -40,7 +41,7 @@ async def parse(text: str, ctx: str, tz_name: str | None = None) -> dict | None:
     """Same AI reading for any text source (Telegram, YouTube voice, special-project voice/screen)."""
     if not HINT.search(text or ""):
         return None
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"ahead-{uuid.uuid4()}", system_message=SYS).with_model("openai", "gpt-5.4-mini")
+    chat = LlmChat(api_key=llm_key(), session_id=f"ahead-{uuid.uuid4()}", system_message=SYS).with_model(*model_for("openai", "gpt-5.4-mini"))
     raw = await chat.send_message(UserMessage(text=f"PREVIOUS MESSAGES:\n{ctx or '(none)'}\n\nLATEST MESSAGE [{now().strftime('%H:%M:%S')} UTC]:\n{text[:1500]}"))
     d = _extract_json(raw) or {}
     if d.get("kind") not in ("open", "plan"):

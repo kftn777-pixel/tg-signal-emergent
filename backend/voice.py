@@ -1,3 +1,4 @@
+from llm_cfg import llm_key, model_for
 import asyncio
 import json
 import os
@@ -157,7 +158,7 @@ phrase должна дословно встречаться в тексте (1-4
 
 async def learn(cid: str, uids: list, text: str):
     from emergentintegrations.llm.chat import LlmChat, UserMessage
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{uuid.uuid4()}", system_message=LEARN_SYS).with_model("openai", "gpt-5.4-mini")
+    chat = LlmChat(api_key=llm_key(), session_id=f"voice-{uuid.uuid4()}", system_message=LEARN_SYS).with_model(*model_for("openai", "gpt-5.4-mini"))
     raw = await chat.send_message(UserMessage(text=text[-1500:]))
     data = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
     low = norm(text)
