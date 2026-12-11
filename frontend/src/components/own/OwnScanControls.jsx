@@ -14,7 +14,9 @@ export const OwnScanControls = ({ d, reload }) => {
   const [wr, setWr] = useState(d.min_wr ?? 55);
   const [refresh, setRefresh] = useState(d.hist_refresh_sec ?? 3600);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setIntervalValue(d.check_interval_sec ?? 60); setWr(d.min_wr ?? 55); setRefresh(d.hist_refresh_sec ?? 3600); }, [d.check_interval_sec, d.min_wr, d.hist_refresh_sec]);
+  const refreshRecommendation = d.refresh_recommendation || { seconds: 3600, label: "1 час", reason: "Недостаточно истории — пока безопаснее проверять каждый час" };
+  const refreshEnabled = d.hist_refresh_enabled !== false && Number(d.hist_refresh_sec ?? 3600) > 0;
+  useEffect(() => { setIntervalValue(d.check_interval_sec ?? 60); setWr(d.min_wr ?? 55); setRefresh(d.hist_refresh_sec ?? refreshRecommendation.seconds); }, [d.check_interval_sec, d.min_wr, d.hist_refresh_sec, refreshRecommendation.seconds]);
   const put = async (patch) => {
     setBusy(true);
     try { if (await call(() => api.put(`/own/signals/${d.id}`, patch), "Настройки сохранены")) await reload(); }
@@ -41,11 +43,17 @@ export const OwnScanControls = ({ d, reload }) => {
         <label className="text-xs min-w-0 flex-1">Порог WR, %<Input data-testid="own-wr-input" type="number" min="0" max="100" step="0.1" value={wr} onChange={e => setWr(e.target.value)} className={inputCls} /></label>
         <Button data-testid="own-wr-save" title="Сохранить порог WR" disabled={busy || wr === "" || !Number.isFinite(Number(wr)) || Number(wr) < 0 || Number(wr) > 100} onClick={() => put({ min_wr: Number(wr) })} className={btnGhost}><Save size={14} /></Button>
       </div>
+      <label className="flex items-center justify-between text-xs gap-2" data-testid="own-refresh-toggle-label">Автоматически обновлять список лучших пар<Switch data-testid="own-refresh-toggle" checked={refreshEnabled} disabled={busy} onCheckedChange={(value) => put({ hist_refresh_enabled: value, ...(value && !Number(d.hist_refresh_sec) ? { hist_refresh_sec: refreshRecommendation.seconds } : {}) })} /></label>
       <div className="flex items-end gap-2">
-        <label className="text-xs min-w-0 flex-1">Обновление списка успешных, сек (0 — не обновлять; рекомендуем 3600)<Input data-testid="own-refresh-input" type="number" min="0" max="86400" step="1" value={refresh} onChange={e => setRefresh(e.target.value)} className={inputCls} /></label>
-        <Button data-testid="own-refresh-save" title="Сохранить период обновления" disabled={busy || refresh === "" || !Number.isInteger(Number(refresh)) || Number(refresh) < 0 || Number(refresh) > 86400} onClick={() => put({ hist_refresh_sec: Number(refresh) })} className={btnGhost}><Save size={14} /></Button>
+        <label className="text-xs min-w-0 flex-1">Интервал обновления, сек (0 — выключено)<Input data-testid="own-refresh-input" type="number" min="0" max="86400" step="1" value={refresh} onChange={e => setRefresh(e.target.value)} className={inputCls} /></label>
+        <Button data-testid="own-refresh-save" title="Сохранить период обновления" disabled={busy || refresh === "" || !Number.isInteger(Number(refresh)) || Number(refresh) < 0 || Number(refresh) > 86400} onClick={() => put({ hist_refresh_sec: Number(refresh), hist_refresh_enabled: Number(refresh) > 0 })} className={btnGhost}><Save size={14} /></Button>
       </div>
-      <p data-testid="own-refresh-note" className="text-[11px] text-zinc-400 flex items-start gap-1"><RefreshCw size={11} className="mt-0.5 shrink-0" />Список успешных пар обновляется автоматически каждые {d.hist_refresh_sec === 0 ? "— отключено" : d.hist_refresh_sec ? `${d.hist_refresh_sec} сек` : "3600 сек"}. Пока идёт обновление, сигналы продолжают отправляться по прежнему списку.</p>
+      <div data-testid="own-refresh-recommendation" className="border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] text-amber-200">
+        <div className="flex items-start gap-1"><RefreshCw size={11} className="mt-0.5 shrink-0" />ИИ рекомендует обновлять каждые {refreshRecommendation.label} для максимальной прибыли по истории.</div>
+        <div className="text-zinc-400 mt-1">{refreshRecommendation.reason}</div>
+        {Number(refresh) !== Number(refreshRecommendation.seconds) && <Button data-testid="own-refresh-apply-recommendation" onClick={() => { setRefresh(refreshRecommendation.seconds); put({ hist_refresh_sec: refreshRecommendation.seconds, hist_refresh_enabled: true }); }} disabled={busy} className={`${btnGhost} h-7 mt-2`}>Применить рекомендацию ИИ</Button>}
+      </div>
+      <p data-testid="own-refresh-note" className="text-[11px] text-zinc-400 flex items-start gap-1">Список лучших пар обновляется автоматически {refreshEnabled ? `каждые ${d.hist_refresh_sec || refreshRecommendation.seconds} сек` : "— выключено"}. Пока идёт обновление, сигналы продолжают отправляться по прежнему списку.</p>
       <p data-testid="own-wr-sample-note" className="text-[11px] text-zinc-400">Минимум 5 исторических входов на пару и таймфрейм. WR — результат прошлого, не гарантия прибыли.</p>
     </div>}
     <div data-testid="own-scan-status" className="text-[11px] font-mono text-zinc-400 break-words" aria-live="polite">

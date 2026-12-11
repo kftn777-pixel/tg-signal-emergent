@@ -116,6 +116,29 @@ async def combo_stats(uid: str, sid: str, hist: dict = None) -> dict:
     return out
 
 
+def refresh_recommendation(d: dict) -> dict:
+    combos = ((d.get("history") or {}).get("combos") or {})
+    rows = [x for x in combos.values() if x.get("n", 0) >= 5 and x.get("wr") is not None]
+    if not rows:
+        return {"seconds": 3600, "label": "1 час", "reason": "Недостаточно истории — пока безопаснее проверять каждый час", "sample": 0, "profit": None}
+    total = sum(x["n"] for x in rows)
+    edge = sum(x["n"] * (x["wr"] / 100 * 1.8 - 1) for x in rows) / total
+    winners = sum(x["n"] for x in rows if x["wr"] >= 55) / total
+    if edge <= 0.03:
+        seconds, label = 900, "15 минут"
+    elif edge <= 0.08 or winners < 0.35:
+        seconds, label = 1800, "30 минут"
+    elif edge <= 0.15:
+        seconds, label = 3600, "1 час"
+    elif edge <= 0.25:
+        seconds, label = 7200, "2 часа"
+    else:
+        seconds, label = 14400, "4 часа"
+    return {"seconds": seconds, "label": label,
+            "reason": f"История даёт расчётный перевес {edge * 100:.1f}% на сделку; обновление поддерживает список прибыльных пар актуальным",
+            "sample": total, "profit": round(edge * total, 2)}
+
+
 def _view(d: dict) -> dict:
     r = d.get("rules") or {}
     h = d.get("history") or {}
@@ -132,7 +155,7 @@ async def list_signals(u: dict = Depends(get_current_user)):
         from ownscan import history_allowed
         for key, row in st.items():
             row["history_allowed"] = history_allowed(d, key)
-        out.append({**_view(d), "combos": st, "stage_tfs": d.get("timeframes") or TFS, "expand_n": EXPAND_N})
+        out.append({**_view(d), "combos": st, "refresh_recommendation": refresh_recommendation(d), "stage_tfs": d.get("timeframes") or TFS, "expand_n": EXPAND_N})
     return out
 
 
@@ -145,7 +168,7 @@ class SigIn(BaseModel):
 async def create(body: SigIn, u: dict = Depends(get_current_user)):
     d = {"id": str(uuid.uuid4())[:8], "user_id": _uid(u), "name": body.name.strip(), "description": body.description.strip(), "images": [],
          "rules": None, "active": False, "real": False, "timeframes": TFS, "created_at": iso(),
-         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_sec": 3600}
+         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 3600}
     if not d["name"]:
         raise HTTPException(422, "Укажите название сигнала")
     await db.own_signals.insert_one(dict(d))
@@ -163,6 +186,7 @@ class SigUpd(BaseModel):
     check_interval_sec: Optional[int] = Field(None, ge=0, le=3600)
     wr_filter: Optional[bool] = None
     min_wr: Optional[float] = Field(None, ge=0, le=100)
+    hist_refresh_enabled: Optional[bool] = None
     hist_refresh_sec: Optional[int] = Field(None, ge=0, le=86400)
 
 
@@ -174,6 +198,8 @@ async def update(sid: str, body: SigUpd, u: dict = Depends(get_current_user)):
         upd["rules"] = _clean(upd["rules"])
     if "timeframes" in upd:
         upd["timeframes"] = [t for t in upd["timeframes"] if t in TFS] or TFS
+    if upd.get("hist_refresh_enabled") and not (upd.get("hist_refresh_sec", d.get("hist_refresh_sec", 3600)) or 0):
+        upd["hist_refresh_sec"] = 3600
     if upd.get("active") and not (upd.get("rules") or d.get("rules")):
         raise HTTPException(400, "Сначала составьте правила по тексту стратегии или картинкам")
     if "active" in upd or "check_interval_sec" in upd:
@@ -573,12 +599,15 @@ async def _migrate_defaults() -> None:
     """Backfill wr_filter/min_wr on old signals that lack them."""
     res = await db.own_signals.update_many(
         {"wr_filter": {"$exists": False}},
-        {"$set": {"wr_filter": True, "min_wr": 55.0, "hist_refresh_sec": 3600}})
+        {"$set": {"wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 3600}})
     res2 = await db.own_signals.update_many(
         {"hist_refresh_sec": {"$exists": False}},
         {"$set": {"hist_refresh_sec": 3600}})
-    if res.modified_count or res2.modified_count:
-        log.info("own migrate: defaults on %d signals", res.modified_count + res2.modified_count)
+    res3 = await db.own_signals.update_many(
+        {"hist_refresh_enabled": {"$exists": False}},
+        {"$set": {"hist_refresh_enabled": True}})
+    if res.modified_count or res2.modified_count or res3.modified_count:
+        log.info("own migrate: defaults on %d signals", res.modified_count + res2.modified_count + res3.modified_count)
 
 
 async def scan_loop() -> None:

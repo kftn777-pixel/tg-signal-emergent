@@ -44,6 +44,8 @@ async def publish_once(uid, d, asset, tf, candles, status):
 async def _refresh_history(uid, d):
     """Re-run the history check so the winners list matches recent results."""
     import ownsig
+    if d.get("hist_refresh_enabled", True) is False:
+        return
     period = int(d.get("hist_refresh_sec", 3600) or 0)
     if period <= 0:
         return
