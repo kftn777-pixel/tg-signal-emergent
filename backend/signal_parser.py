@@ -49,23 +49,25 @@ def expiry_from_text(text: str):
     return total or None
 
 
-PAIR_RX = re.compile(r"(?<![A-Za-z])([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])")
+PAIR_RX = re.compile(r"(?<![A-Za-z])([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])", re.I)
 OTC_RX = re.compile(r"OTC|ОТС", re.I)
 SKIP_RX = re.compile(r"перекр|догон|martingale|\bx\d|итог|результат|\bwin\b|\bloss\b|плюс|минус|отч[её]т", re.I)
-ENTRY_RX = re.compile(r"(?:вход|в|at|entry)\s*(\d{1,2}):(\d{2})", re.I)
+ENTRY_RX = re.compile(r"(?:время|вход|в|at|entry)\s*(\d{1,2}):(\d{2})", re.I)
 CALL_WORDS = ("вверх", "выше", "call", "up", "buy", "покуп", "🔼", "⬆", "📈")
+GOODTRADE_LIMIT_RX = re.compile(r"перекрыти[ея]\s+до\s*\d+(?:[.,]\d+)?\s*x", re.I)
+STRUCTURED_SIGNAL_RX = re.compile(r"(?:валютн\w*\s+пар|направлени\w*|экспираци\w*)", re.I)
 
 
 def quick_parse(text: str):
-    """Deterministic fast path for plain «PAIR direction expiry» signals."""
-    if len(text) > 200 or SKIP_RX.search(text):
+    """Deterministic fast path for plain and table-style signal cards."""
+    if (len(text) > 200 and not STRUCTURED_SIGNAL_RX.search(text)) or (SKIP_RX.search(text) and not GOODTRADE_LIMIT_RX.search(text)):
         return None
     m, d = PAIR_RX.search(text), DIR_WORD.search(text)
     if not m or not d:
         return None
     w = d.group(1).lower()
     e = ENTRY_RX.search(text)
-    return {"is_signal": True, "asset": m.group(1) + m.group(2), "otc": bool(OTC_RX.search(text)),
+    return {"is_signal": True, "asset": (m.group(1) + m.group(2)).upper(), "otc": bool(OTC_RX.search(text)),
             "direction": "call" if w.startswith(CALL_WORDS) else "put", "expiry_seconds": expiry_from_text(text),
             "entry_time": f"{int(e.group(1)):02d}:{e.group(2)}" if e else None}
 
@@ -77,8 +79,8 @@ def _extract_json(text: str) -> dict:
 
 async def parse_signal(text: str, mem: dict = None) -> dict:
     """mem: per-channel AI memory (chmodel); when present the AI with that memory decides instead of the fast path."""
-    q = None if mem else quick_parse(text)
-    if q:
+    q = quick_parse(text)
+    if q and (not mem or STRUCTURED_SIGNAL_RX.search(text)):
         return q
     import chmodel
     chat = LlmChat(

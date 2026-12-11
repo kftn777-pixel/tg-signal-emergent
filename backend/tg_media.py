@@ -35,6 +35,7 @@ direction — ОБЯЗАТЕЛЬНО определи, если видны:
 
 Не придумывай направление из общего тренда, случайных индикаторов или паттернов свечей без пометки трейдера.
 Сохраняй OTC, время входа, экспирацию, условные ветки плана если явно написаны трейдером.
+Если это карточка GOODTRADE SIGNALS с таблицей «Валютная пара / Время / Направление / Экспирация / Перекрытие», перепиши значения всех этих строк в signal_text. «Перекрытие до 3x» — это лимит перекрытия для сигнала, а не отдельная команда перекрытия.
 Альбом читай в порядке картинок, не пропускай первую. При конфликтующих новых сигналах ambiguous=true.
 Стикер/GIF/кадр видео — так же читай как изображение, определи актив/текст если он видим.
 """
@@ -354,8 +355,12 @@ async def deliver(manager, messages, chat_id):
             direction = str(out.get("direction") or "").strip().lower()
             if direction in ("call", "put"):
                 extra["image_direction"] = direction
-            extra["image_excerpt"] = str(out.get("visible_text") or "")[:1500]
-            signal_text = str(out.get("signal_text") or "").strip()[:4000]
+            visible_text = str(out.get("visible_text") or "").strip()
+            extra["image_excerpt"] = visible_text[:1500]
+            signal_text = str(out.get("signal_text") or "").strip()
+            if not signal_text and visible_text:
+                signal_text = visible_text
+            signal_text = signal_text[:4000]
             # Build signal text from image: if GPT found asset + direction, construct entry command
             if not signal_text and asset and direction in ("call", "put"):
                 pair_str = f"{asset[:3]}/{asset[3:]}{' OTC' if out.get('otc') else ''}"

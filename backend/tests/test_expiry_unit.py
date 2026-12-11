@@ -2,7 +2,7 @@
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
-from signal_parser import expiry_from_text
+from signal_parser import expiry_from_text, quick_parse
 
 CASES = [
     ("ETH/USD ⬆️ ВВЕРХ 3 мин", 180), ("EUR/USD OTC M5 PUT", 300), ("30 сек вниз BTC/USD", 30),
@@ -22,3 +22,25 @@ CASES = [
 @pytest.mark.parametrize("text,exp", CASES)
 def test_expiry(text, exp):
     assert expiry_from_text(text) == exp
+
+
+def test_goodtrade_signal_card():
+    text = """GOODTRADE СИГНАЛЫ
+Торговый сигнал
+Валютная пара CHF/NOK OTC
+Время 08:23 МСК
+Направление покупка
+Экспирация 1 минута
+Перекрытие до 3x"""
+    assert quick_parse(text) == {
+        "is_signal": True,
+        "asset": "CHFNOK",
+        "otc": True,
+        "direction": "call",
+        "expiry_seconds": 60,
+        "entry_time": "08:23",
+    }
+
+
+def test_overlap_command_is_not_base_signal():
+    assert quick_parse("Перекрытие x2 на 2 минуты") is None
