@@ -22,7 +22,7 @@ function StratCard({ k, d, start }) {
       <span className="absolute left-0 top-0 h-full w-0.5" style={{ background: STRATEGY_COLORS[k] }} />
       <div className="flex items-center justify-between">
         <span className="text-sm font-semibold">{STRATEGY_LABELS[k]}</span>
-        {k === "martingale" && <span className="text-[10px] font-mono text-zinc-400">шаг {d?.mg_step ?? 0}</span>}
+        {(k === "martingale" || k.endsWith("_martingale")) && <span className="text-[10px] font-mono text-zinc-400">шаг {d?.mg_step ?? 0}</span>}
       </div>
       <div className="font-mono tabular-nums text-2xl tracking-tight" data-testid={`virtual-balance-${k}`}>${fmt(d?.balance)}</div>
       <div className={`font-mono tabular-nums text-xs ${pos ? "text-[#00E676]" : "text-[#FF3B30]"}`} data-testid={`virtual-pnl-${k}`}>
@@ -58,7 +58,7 @@ export default function VirtualDemo({ stats, refresh }) {
       icon={FlaskConical}
       right={<Button data-testid="virtual-reset-btn" onClick={reset} className={`${btnGhost} h-7`}><RotateCcw size={12} className="mr-1" /> Сброс</Button>}
     >
-      <p className="text-[11px] text-zinc-400 mb-3">Каждый сигнал проигрывается сразу по всем трём стратегиям на виртуальных счетах (без реальных денег). Точные котировки (включая OTC) берутся из Pocket Option после подключения; без него — приблизительные рыночные цены.</p>
+      <p className="text-[11px] text-zinc-400 mb-3">Каждый сигнал проигрывается сразу по всем пяти стратегиям на виртуальных счетах (без реальных денег). Точные котировки (включая OTC) берутся из Pocket Option после подключения; без него — приблизительные рыночные цены.</p>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
         {Object.keys(STRATEGY_LABELS).map((k) => <StratCard key={k} k={k} d={stats?.strategies?.[k]} start={start} />)}
       </div>

@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, call, fmt } from "@/lib/api";
 import { Panel, btnGhost } from "@/components/kit";
 
-const STRAT = { percent: "% депозита", martingale: "Мартингейл", fixed: "Фикс." };
+const STRAT = { percent: "% депозита", martingale: "Мартингейл", fixed: "Фикс.", fixed_martingale: "Фикс. + Мартингейл", percent_martingale: "% депозита + Мартингейл" };
 
 function Rec({ r }) {
   const applied = r.preset_enabled && r.preset;
@@ -17,8 +17,8 @@ function Rec({ r }) {
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1 text-[11px] font-mono">
       <span>Стратегия: <b className="text-zinc-100">{STRAT[p.strategy]}</b></span>
       <span>Ставка: <b className="text-zinc-100">{p.percent}%</b> депо</span>
-      <span>Множитель: <b className="text-zinc-100">×{p.strategy === "martingale" || p.max_overlaps > 0 ? p.mg_multiplier : 1}</b></span>
-      <span>{p.strategy === "martingale" ? "Шагов" : "Перекрытий"}: <b className="text-zinc-100">{p.strategy === "martingale" ? p.mg_max_steps : p.max_overlaps}</b></span>
+      <span>Множитель: <b className="text-zinc-100">×{p.strategy.endsWith("_martingale") || p.strategy === "martingale" || p.max_overlaps > 0 ? p.mg_multiplier : 1}</b></span>
+      <span>{p.strategy.endsWith("_martingale") || p.strategy === "martingale" ? "Шагов" : "Перекрытий"}: <b className="text-zinc-100">{p.strategy.endsWith("_martingale") || p.strategy === "martingale" ? p.mg_max_steps : p.max_overlaps}</b></span>
       <span>Стоп-день: <b className="text-zinc-100">−{p.daily_stop_pct}%</b></span>
       <span>Пауза после: <b className="text-zinc-100">{p.max_loss_streak}</b> LOSS подряд</span>
       <span>Блок всех каналов: <b className="text-zinc-100">{p.loss_block_hours ?? 24} ч</b></span>

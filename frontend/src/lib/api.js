@@ -78,9 +78,17 @@ export const STRATEGY_LABELS = {
   fixed: "Фиксированная",
   percent: "% от баланса",
   martingale: "Мартингейл",
+  fixed_martingale: "Фикс. + Мартингейл",
+  percent_martingale: "% от баланса + Мартингейл",
 };
 
-export const STRATEGY_COLORS = { fixed: "#3B82F6", percent: "#A855F7", martingale: "#F59E0B" };
+export const STRATEGY_COLORS = {
+  fixed: "#3B82F6",
+  percent: "#A855F7",
+  martingale: "#F59E0B",
+  fixed_martingale: "#14B8A6",
+  percent_martingale: "#F97316",
+};
 
 import { locale } from "@/lib/i18n";
 

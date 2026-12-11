@@ -9,7 +9,7 @@ load_dotenv(Path(__file__).parent / ".env")
 client = AsyncIOMotorClient(os.environ["MONGO_URL"])
 db = client[os.environ["DB_NAME"]]
 
-STRATEGIES = ["fixed", "percent", "martingale"]
+STRATEGIES = ["fixed", "percent", "martingale", "fixed_martingale", "percent_martingale"]
 
 DEFAULT_SETTINGS = {
     "tg_api_id": "",

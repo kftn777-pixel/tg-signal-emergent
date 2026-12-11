@@ -6,7 +6,7 @@ import { api, call, fmt } from "@/lib/api";
 import { Panel, btnGhost } from "@/components/kit";
 import { VolNum } from "@/components/MarketVol";
 
-const STRAT = { fixed: "Фикс.", percent: "% бал.", martingale: "Мартингейл" };
+const STRAT = { fixed: "Фикс.", percent: "% бал.", martingale: "Мартингейл", fixed_martingale: "Фикс. + Мартингейл", percent_martingale: "% бал. + Мартингейл" };
 const IND = { bbw: "ширина Боллинджера", atr: "ATR" };
 const pnl = (v) => (v > 0 ? "text-[#00E676]" : v < 0 ? "text-[#FF3B30]" : "text-zinc-400");
 
