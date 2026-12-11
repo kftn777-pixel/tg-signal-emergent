@@ -223,7 +223,9 @@ async def status(u: dict = Depends(get_current_user)):
 
 @api.get("/settings")
 async def read_settings(u: dict = Depends(get_current_user)):
-    return public_settings(await get_settings(uid_of(u)))
+    s = await get_settings(uid_of(u))
+    from assistant import interval_recommendations
+    return {**public_settings(s), "interval_recommendations": await interval_recommendations(uid_of(u))}
 
 
 @api.put("/settings")

@@ -34,6 +34,7 @@ export const OwnScanControls = ({ d, reload }) => {
       <label className="text-xs min-w-0 flex-1">Секунды (0–3600; 0 — постоянно)<Input data-testid="own-interval-input" type="number" min="0" max="3600" step="1" value={interval} onChange={e => setIntervalValue(e.target.value)} className={inputCls} /></label>
       <Button data-testid="own-interval-save" title="Сохранить интервал" disabled={busy || interval === "" || !Number.isInteger(Number(interval)) || Number(interval) < 0 || Number(interval) > 3600} onClick={() => put({ check_interval_sec: Number(interval) })} className={btnGhost}><Save size={14} /></Button>
     </div>}
+    {section === "interval" && <p data-testid="own-interval-note" className="text-[11px] text-amber-300/90 -mt-1 pl-1">Совет истории: держите проверку частой (30–60 сек) — так 24/7-скан не пропускает входы; интервал обновления лучших пар уже подобран ИИ ниже.</p>}
     <Button data-testid="own-wr-button" aria-expanded={section === "wr"} onClick={() => setSection(section === "wr" ? "" : "wr")} className={`${btnGhost} w-full justify-start h-auto min-h-9 whitespace-normal`}>
       <Filter size={14} className="mr-2 shrink-0" />WR по истории {d.wr_filter !== false ? `> ${d.min_wr ?? 55}%` : "· фильтр выключен"}
     </Button>

@@ -6,13 +6,16 @@ import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, call, STRATEGY_LABELS } from "@/lib/api";
-import { Panel, Field, inputCls, btnPrimary } from "@/components/kit";
+import { Panel, Field, inputCls, btnPrimary, AiHint } from "@/components/kit";
 import { LossBlockButton, LossBlockInfo } from "@/components/LossBlock";
 import { DailyReset } from "@/components/DailyReset";
 import AutoDisable from "@/components/AutoDisable";
 import { RecoveryButton } from "@/components/RecoveryButton";
 
 const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_max_steps", "max_trades_per_day", "max_daily_loss", "default_expiry", "virtual_payout", "max_overlaps", "auto_disable_wr", "auto_disable_min", "report_hour", "manual_stop_losses", "max_loss_streak", "loss_block_hours", "advice_hour", "charts_every_h"];
+
+const expLabel = (s) => (Number(s) >= 60 ? `${Number(s) / 60} мин` : `${s} сек`);
+const hourLabel = (h) => `${String(h).padStart(2, "0")}:00`;
 
 function Num({ k, label, f, set }) {
   return (
@@ -142,6 +145,14 @@ export default function BotPanel({ status, settings, refresh }) {
   }, [settings]);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const auto = !!status?.auto_trade;
+  const rec = settings?.interval_recommendations;
+  const expHint = rec?.expiry_profit != null ? {
+    label: `ИИ советует экспирацию ${expLabel(rec.expiry_seconds)} — максимальная прибыль за 30 дней: ${rec.expiry_profit > 0 ? "+" : ""}${rec.expiry_profit}$ по ${rec.expiry_trades} сделкам`,
+    apply: Number(f.default_expiry) === Number(rec.expiry_seconds) ? undefined : rec.expiry_seconds,
+  } : null;
+  const hoursHint = rec?.best_hours?.length ? {
+    label: `ИИ советует торговать в часы: ${rec.best_hours.map(hourLabel).join(", ")} — лучшая прибыль по истории за 30 дней`,
+  } : null;
 
   const toggle = async (v) => {
     await call(() => api.post("/bot/auto-trade", { enabled: v }), v ? "Автоторговля включена" : "Автоторговля выключена");
@@ -193,6 +204,7 @@ export default function BotPanel({ status, settings, refresh }) {
           <Num k="mg_multiplier" label="Мартин: множ." f={f} set={set} />
           <Num k="mg_max_steps" label="Мартин: шагов" f={f} set={set} />
           <Num k="default_expiry" label="Экспирация по умолч., сек" f={f} set={set} />
+          {expHint && <AiHint testId="ai-expiry-hint" rec={expHint} onApply={(v) => set("default_expiry", v)} />}
           <Num k="max_trades_per_day" label="Лимит сделок/день" f={f} set={set} />
           <Num k="max_daily_loss" label="Лимит убытка/день $" f={f} set={set} />
           <Num k="virtual_payout" label="Выплата демо %" f={f} set={set} />
@@ -221,6 +233,7 @@ export default function BotPanel({ status, settings, refresh }) {
           <Button data-testid="charts-now-btn" onClick={() => call(() => api.post("/reports/charts-now"), "Графики отправлены в «Избранное»")} className="col-span-2 h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Графики в Telegram сейчас (панель + спецпроекты)</Button>
           <Num k="report_hour" label="Час отчёта (0–23)" f={f} set={set} />
           <Button data-testid="report-now-btn" onClick={() => call(() => api.post("/reports/send-now"), "Отчёт отправлен в «Избранное»")} className="h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Отчёт сейчас</Button>
+          {hoursHint && <AiHint testId="ai-hours-hint" rec={hoursHint} />}
         </div>
         <p className="text-[10px] text-zinc-500 -mt-1">Автовыключение: 0 — выключено. Канал перестаёт делать реальные ставки, вы получите уведомление.</p>
         <Button data-testid="save-settings-btn" onClick={save} className={btnPrimary}><Save size={13} className="mr-1" /> Сохранить</Button>

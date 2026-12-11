@@ -61,6 +61,31 @@ def _fmt(name: str, a: dict) -> str:
     return f"{name}: {a['n']} сд, WR {a['wr'] if a['wr'] is not None else '—'}%, P/L {a['pl']:+}"
 
 
+async def interval_recommendations(uid: str) -> dict:
+    since = iso(now() - timedelta(days=30))
+    rows = await db.trades.find({"user_id": uid, "status": "closed", "opened_at": {"$gte": since},
+                                 "kind": {"$in": ["virtual", "pocket", "special"]}, "result": {"$in": ["win", "loss"]}},
+                                {"_id": 0, "opened_at": 1, "result": 1, "profit": 1, "expiry_seconds": 1}).to_list(30000)
+    by_expiry = defaultdict(list)
+    by_hour = defaultdict(list)
+    for row in rows:
+        if row.get("expiry_seconds"):
+            by_expiry[int(row["expiry_seconds"])].append(row)
+        by_hour[int(row["opened_at"][11:13])].append(row)
+    def rank(items):
+        return sorted(((sum(x.get("profit") or 0 for x in values), len(values), key) for key, values in items.items() if len(values) >= 5),
+                      key=lambda x: (x[0], x[1]), reverse=True)
+    expiries = rank(by_expiry)
+    hours = rank(by_hour)
+    expiry = expiries[0] if expiries else None
+    return {"sample": len(rows),
+            "expiry_seconds": expiry[2] if expiry else 60,
+            "expiry_trades": expiry[1] if expiry else 0,
+            "expiry_profit": round(expiry[0], 2) if expiry else None,
+            "best_hours": [x[2] for x in hours[:3]],
+            "best_hours_profit": [round(x[0], 2) for x in hours[:3]]}
+
+
 async def snapshot(uid: str) -> str:
     s = await get_settings(uid)
     since = iso(now() - timedelta(days=30))

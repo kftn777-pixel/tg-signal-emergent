@@ -1,3 +1,5 @@
+import { RefreshCw } from "lucide-react";
+
 export function StatusDot({ state, testId }) {
   const color = state === "on" ? "bg-[#00E676]" : state === "wait" ? "bg-[#F5A623]" : "bg-[#FF3B30]";
   return <span data-testid={testId} className={`inline-block w-1.5 h-1.5 rounded-full ${color} dot-pulse`} />;
@@ -61,6 +63,23 @@ export const btnGhost = "h-8 rounded-sm border border-zinc-800 bg-transparent te
 export const btnDanger = "h-8 rounded-sm border border-red-500/50 bg-transparent text-[#FF3B30] hover:bg-red-500/10 text-xs";
 
 const CANDLE_RU = { win: "плюс", loss: "минус", draw: "ничья" };
+
+// Единая ИИ-подсказка по временным настройкам: rec — объект {label, reason, seconds, hours, apply}
+export function AiHint({ rec, onApply, applyLabel = "Применить рекомендацию ИИ", testId = "ai-hint" }) {
+  if (!rec) return null;
+  return (
+    <div data-testid={testId} className="border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] text-amber-200 col-span-2">
+      <div className="flex items-start gap-1">
+        <RefreshCw size={11} className="mt-0.5 shrink-0" />
+        <span>{rec.label}</span>
+      </div>
+      {rec.reason && <div className="text-zinc-400 mt-1">{rec.reason}</div>}
+      {onApply && rec.apply !== undefined && (
+        <button type="button" data-testid={`${testId}-apply`} onClick={() => onApply(rec.apply)} className="mt-2 border border-amber-400/60 bg-amber-400/10 px-2 h-6 text-[11px] text-amber-300 hover:bg-amber-400/20">{applyLabel}</button>
+      )}
+    </div>
+  );
+}
 
 export function CandleMark({ c, testId }) {
   if (!c) return null;
