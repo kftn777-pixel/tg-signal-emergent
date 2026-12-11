@@ -6,6 +6,7 @@
 - Frontend dashboard polls parsed signals every 3 seconds; user wants perceptible feedback when a valid signal arrives.
 - A dedicated signal-history view exposes the full signal archive beyond the compact feed on the main screen.
 - Additional product surface: «Спецпроект» (SpecialPage) that copies trades from a trader's live stream, with a «Слушать эфир» flow and a journal/log.
+- Additional surface: «Свои сигналы» — user uploads own signal images + strategy text; AI composes per-strategy parsing rules, and a 24/7 scan cycle issues signals based on those rules.
 - Deployed on Railway (frontend + backend); user verifies live deployment of updates there.
 - Supports session-mode conditional entry plans: trader gives a plan for the next candle with two outcome branches; engine enters the corresponding direction after evaluating the candle result.
 - Manual control surface on the dashboard: force/cancel of a planned entry before the 1-second decision window, and manual launch of the session's first trade per channel.
@@ -13,7 +14,7 @@
 
 ## Brand personality & voice
 
-- Internal/tooling project; dashboard UI uses Russian labels throughout (e.g. «ВКЛ. ОПОВЕЩЕНИЯ», «История сигналов», «Назад / Ещё», «АВТОСТАРТ», «1-я сделка», «Правила канала»).
+- Internal/tooling project; dashboard UI uses Russian labels throughout (e.g. «ВКЛ. ОПОВЕЩЕНИЯ», «История сигналов», «Составить правила стратегии», «Отправлять сигналы 24/7»).
 
 ## Visual design & UX direction
 
@@ -21,8 +22,7 @@
 - History page features: status filter (распознаю, ждёт вход, в работе, готово, не сигнал, пропущен, ошибка), text/channel search, refresh button.
 - History entry layout: date/time, channel, parsed asset, direction (▲ покупка / ▼ продажа), expiry, entry time, original message.
 - Navigation pattern: feed panel header link («ИСТОРИЯ СИГНАЛОВ →») plus a top-nav button; new views get their own route (e.g. `/history`).
-- Notification UX: alerts fire only for new valid signals after load; one sound per signal, no duplicates across polls.
-- Desktop notifications require one-time permission via a single-click button; alert/notify APIs guarded against failure/unavailability (safe no-op fallbacks).
+- Notification UX: alerts fire only for new valid signals after load; one sound per signal, no duplicates across polls; image-load failures surface the exact error text in a popup.
 - Special project page: «АВТОСТАРТ» next to «Начать копирование»; autostart state persists; lifecycle events go to the journal.
 - Inline AI-correction UX: per-signal link «✎ ИИ понял неверно? Исправить» on each row in feed and history (shared component); after saving, row shows «Исправлено: …». Hidden for manually injected test signals (no channel).
 - Manual override UX in the feed: for planned if/else entries, each row shows Форс (direction choice) and Отмена buttons; buttons disappear once the 1-second decision window begins.
@@ -53,13 +53,13 @@
 - Alert helper is a standalone module; reused for special-project notifications.
 - Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback is sound + desktop notification + journal message.
 - Backend signals endpoint supports paging, status filtering, text search.
-- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser smoke tests; Pillow/`pymongo` imports isolated from tests; `date-fns` legacy peer resolution; full frontend builds may time out.
+- «Свои сигналы» image storage: was external Emergent storage (`storage.put_object` → integrations.emergentagent.com); external service outages broke upload → no rules → scan cycle skipped signals without rules (root cause of "no images load + no signals afterwards"). Fixed: images fall back to storage in own MongoDB on external failure; reads try external first, then DB; deletion cleans both; training tolerates unreadable images (skips them, trains on the rest + strategy text).
+- Scan cycle issues signals only for signals that have rules; training runs even if some images are unreadable.
+- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser smoke tests; Pillow/`pymongo` imports isolated from tests; `date-fns` legacy peer resolution; full frontend builds may time out; storage calls wrapped in `to_thread` (no bare sync calls).
 - Diagnostic workflow for missing signals: check journal for what the copier passed to the model BEFORE testing GPT/model behavior.
 
 ## Open questions & assumptions
 
 - Whether all Good Trade card variants (other expiries, layouts, languages) are covered — only the one-minute sample format is verified.
 - Whether vision transcription of image-only posts reliably extracts all table fields.
-- New image+caption combined-parsing flow with updated lateness rules not yet verified live on real Telegram traffic; Railway deployment and a real test message with image+caption required, then check «История сигналов» trace info.
-- Per-signal correction UI, per-channel rules, and updated «1-я сделка» dialog not yet verified live (build/compile checks only).
-- Combined martingale modes verified via backend compile + interface checks only; behavior not yet observed in live trades on Railway.
+- New image+caption combined-parsing flow with updated lateness rules not yet verified live on real Telegram traffic; Railway deployment and a real t…
