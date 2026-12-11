@@ -145,7 +145,7 @@ class SigIn(BaseModel):
 async def create(body: SigIn, u: dict = Depends(get_current_user)):
     d = {"id": str(uuid.uuid4())[:8], "user_id": _uid(u), "name": body.name.strip(), "description": body.description.strip(), "images": [],
          "rules": None, "active": False, "real": False, "timeframes": TFS, "created_at": iso(),
-         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0}
+         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_sec": 3600}
     if not d["name"]:
         raise HTTPException(422, "Укажите название сигнала")
     await db.own_signals.insert_one(dict(d))
@@ -163,6 +163,7 @@ class SigUpd(BaseModel):
     check_interval_sec: Optional[int] = Field(None, ge=0, le=3600)
     wr_filter: Optional[bool] = None
     min_wr: Optional[float] = Field(None, ge=0, le=100)
+    hist_refresh_sec: Optional[int] = Field(None, ge=0, le=86400)
 
 
 @router.put("/signals/{sid}")
@@ -565,9 +566,12 @@ async def _migrate_defaults() -> None:
     """Backfill wr_filter/min_wr on old signals that lack them."""
     res = await db.own_signals.update_many(
         {"wr_filter": {"$exists": False}},
-        {"$set": {"wr_filter": True, "min_wr": 55.0}})
-    if res.modified_count:
-        log.info("own migrate: set wr_filter/min_wr on %d signals", res.modified_count)
+        {"$set": {"wr_filter": True, "min_wr": 55.0, "hist_refresh_sec": 3600}})
+    res2 = await db.own_signals.update_many(
+        {"hist_refresh_sec": {"$exists": False}},
+        {"$set": {"hist_refresh_sec": 3600}})
+    if res.modified_count or res2.modified_count:
+        log.info("own migrate: defaults on %d signals", res.modified_count + res2.modified_count)
 
 
 async def scan_loop() -> None:

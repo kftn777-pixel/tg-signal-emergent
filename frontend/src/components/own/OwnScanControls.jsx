@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock3, Filter, Radio, Save } from "lucide-react";
+import { Clock3, Filter, RefreshCw, Radio, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -12,8 +12,9 @@ export const OwnScanControls = ({ d, reload }) => {
   const [section, setSection] = useState("");
   const [interval, setIntervalValue] = useState(d.check_interval_sec ?? 60);
   const [wr, setWr] = useState(d.min_wr ?? 55);
+  const [refresh, setRefresh] = useState(d.hist_refresh_sec ?? 3600);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setIntervalValue(d.check_interval_sec ?? 60); setWr(d.min_wr ?? 55); }, [d.check_interval_sec, d.min_wr]);
+  useEffect(() => { setIntervalValue(d.check_interval_sec ?? 60); setWr(d.min_wr ?? 55); setRefresh(d.hist_refresh_sec ?? 3600); }, [d.check_interval_sec, d.min_wr, d.hist_refresh_sec]);
   const put = async (patch) => {
     setBusy(true);
     try { if (await call(() => api.put(`/own/signals/${d.id}`, patch), "Настройки сохранены")) await reload(); }
@@ -40,6 +41,11 @@ export const OwnScanControls = ({ d, reload }) => {
         <label className="text-xs min-w-0 flex-1">Порог WR, %<Input data-testid="own-wr-input" type="number" min="0" max="100" step="0.1" value={wr} onChange={e => setWr(e.target.value)} className={inputCls} /></label>
         <Button data-testid="own-wr-save" title="Сохранить порог WR" disabled={busy || wr === "" || !Number.isFinite(Number(wr)) || Number(wr) < 0 || Number(wr) > 100} onClick={() => put({ min_wr: Number(wr) })} className={btnGhost}><Save size={14} /></Button>
       </div>
+      <div className="flex items-end gap-2">
+        <label className="text-xs min-w-0 flex-1">Обновление списка успешных, сек (0 — не обновлять; рекомендуем 3600)<Input data-testid="own-refresh-input" type="number" min="0" max="86400" step="1" value={refresh} onChange={e => setRefresh(e.target.value)} className={inputCls} /></label>
+        <Button data-testid="own-refresh-save" title="Сохранить период обновления" disabled={busy || refresh === "" || !Number.isInteger(Number(refresh)) || Number(refresh) < 0 || Number(refresh) > 86400} onClick={() => put({ hist_refresh_sec: Number(refresh) })} className={btnGhost}><Save size={14} /></Button>
+      </div>
+      <p data-testid="own-refresh-note" className="text-[11px] text-zinc-400 flex items-start gap-1"><RefreshCw size={11} className="mt-0.5 shrink-0" />Список успешных пар обновляется автоматически каждые {d.hist_refresh_sec === 0 ? "— отключено" : d.hist_refresh_sec ? `${d.hist_refresh_sec} сек` : "3600 сек"}. Пока идёт обновление, сигналы продолжают отправляться по прежнему списку.</p>
       <p data-testid="own-wr-sample-note" className="text-[11px] text-zinc-400">Минимум 5 исторических входов на пару и таймфрейм. WR — результат прошлого, не гарантия прибыли.</p>
     </div>}
     <div data-testid="own-scan-status" className="text-[11px] font-mono text-zinc-400 break-words" aria-live="polite">

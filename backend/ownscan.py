@@ -3,7 +3,7 @@ import asyncio
 import logging
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from db import db, get_settings, iso, now
@@ -39,6 +39,28 @@ async def publish_once(uid, d, asset, tf, candles, status):
         await db.own_fires.update_one({"_id": key}, {"$set": {"status": "uncertain"}})
         raise
     return True
+
+
+async def _refresh_history(uid, d):
+    """Re-run the history check so the winners list matches recent results."""
+    import ownsig
+    period = int(d.get("hist_refresh_sec", 3600) or 0)
+    if period <= 0:
+        return
+    hist = d.get("history") or {}
+    if hist.get("running") or (uid, d["id"]) in ownsig._hist_busy:
+        return
+    at = hist.get("at")
+    if at:
+        try:
+            age = (now() - datetime.fromisoformat(at)).total_seconds()
+        except ValueError:
+            age = period
+        if age < period:
+            return
+    log.info("own scan: refreshing winners list for %s/%s", uid[:12], d["id"])
+    await db.own_signals.update_one({"user_id": uid, "id": d["id"]}, {"$set": {"history.running": True}})
+    asyncio.create_task(ownsig.run_history(uid, d["id"]))
 
 
 async def _ensure_history(uid, d, po_connected):
@@ -131,6 +153,7 @@ async def _scan_user(uid, sigs, ownsig, cr, focus, po_for):
                     note = "Идёт проверка на истории — ожидайте 5–15 мин" if running else "Запущена проверка на истории — ожидайте 5–15 мин"
                     await _status(uid, d, "waiting_history", note)
                     continue
+                await _refresh_history(uid, d)
             combos = await ownsig.combo_stats(uid, d["id"], d.get("history"))
             matches, filtered, sent, checked = 0, 0, 0, 0
             tf_errors = []
