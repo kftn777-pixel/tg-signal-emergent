@@ -7,9 +7,16 @@ T = r"(\d{1,2})[ :.](\d{2})"
 PAIR = re.compile(r"^\s*([A-Z]{3})\s*/\s*([A-Z]{3})\s*(OTC|ОТС)?\s*$", re.I)
 OPEN = re.compile(r"(?:^|\b)(?:в?\s*" + T + r"\s*)?,?\s*открыл[аи]?\s+(перекрыти[еяй]\s+)?(покупк[уаи]|продаж[уаи])", re.I)
 OPEN_OV = re.compile(r"^\s*в?\s*" + T + r"\s*,?\s*(перекрыти[еяй])\s+(покупк[уаи]|продаж[уаи])", re.I)
-WIN = re.compile(r"если\s+сделка\s+(?:зайд[её]т|заходит)\s*,?\s*(?:то\s+)?в\s*" + T + r"\s*(?:ещ[её]\s+раз\s+)?(?:будем\s+)?(купим|куплю|покупать|продадим|продам|продавать)(\s+ещ[её]\s+раз)?", re.I)
-LOSS = re.compile(r"если\s+сделка\s+не\s+(?:зайд[её]т|заходит)\s*,?\s*(?:то\s+)?в\s*" + T + r"\s*перекрыти[еяй]\s*(покупк[аи]|продаж[аи])", re.I)
-LOSS_STOP = re.compile(r"если\s+сделка\s+не\s+(?:зайд[её]т|заходит)[^.]*?(зафиксир|понаблюда)", re.I)
+SUBJ = r"(?:(?:сделка|свеча|позиция|она)\s+)?"
+GOOD = r"(?:зайд[её]т|заходит|войд[её]т|входит)"
+DIRW = r"(купим|куплю|покупать|покупк[уаи]|продадим|продам|продавать|продаж[уаи]|вверх|вниз|выше|ниже|call|put)"
+PREP = r"(?:\b(?:в|на)\b\s*)?"
+TIMEG = r"(?:(\d{1,2})[ :.](\d{2}))?"
+SEP = r"[\s,.;:—–-]*(?:то\s+)?"
+ENTRYW = r"(?:вход(?:им|ить)?\s+(?:в\s+|на\s+)?)?"
+WIN = re.compile(r"если\s+" + SUBJ + r"" + GOOD + SEP + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?(?:будем\s+)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?", re.I)
+LOSS = re.compile(r"если\s+" + SUBJ + r"не\s+" + GOOD + SEP + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?" + ENTRYW + r"((?:перекрыти[еяй]|перекрываем|догон)\s+)?" + DIRW, re.I)
+LOSS_STOP = re.compile(r"если\s+" + SUBJ + r"не\s+" + GOOD + r"[^.]*?(зафиксир|понаблюда|стоп)", re.I)
 END = re.compile(r"(закончим|заканчиваем|на сегодня вс[её]|конец сессии|сессия окончена|сессию заверш)", re.I)
 REP_FIRST = re.compile(r"(с\s*первого\s*раза|сразу\s*зашл|без\s*перекрыти)", re.I)
 REP_OV = re.compile(r"(со?\s*(?:перв\w*\s*|втор\w*\s*|трет\w*\s*)?перекрыти|перекрытие\s*зашло|с\s*догона)", re.I)
@@ -20,7 +27,7 @@ STOP = re.compile(r"(зафиксир\w*\s+убыт|закончим|стоп\b|
 
 def _dir(word: str) -> str:
     w = word.lower()
-    return "call" if w.startswith("куп") or w.startswith("покуп") else "put"
+    return "call" if w.startswith(("куп", "покуп", "вверх", "выше", "call")) else "put"
 
 
 def parse_session(text: str):
@@ -31,6 +38,11 @@ def parse_session(text: str):
         return {"type": "pair", "asset": (m.group(1) + m.group(2)).upper(), "otc": bool(m.group(3))}
     out = {}
     o = OPEN.search(t) or OPEN_OV.search(t)
+    if not o:
+        t_open = re.sub(r"если[^.]*", "", t, flags=re.I)
+        m_now = re.search(r"вход(?:им|\s+сейчас)?\s+(?:в\s+)?" + DIRW + r"\b|сейчас\s+" + DIRW, t_open, re.I)
+        if m_now:
+            out.update(type="open", direction=_dir(m_now.group(1)), time=None)
     if o:
         exp = expiry_from_text(t[o.end():])
         out.update(type="open", direction=_dir(o.group(4)), overlap=bool(o.group(3)),
@@ -38,12 +50,13 @@ def parse_session(text: str):
                    expiry=exp if exp and 5 <= exp <= 3600 else None)
     w = WIN.search(t)
     if w:
-        out["plan_win"] = {"time": f"{int(w.group(1)):02d}:{w.group(2)}", "direction": _dir(w.group(3))}
-        if not o and w.group(4) or (not o and "ещ" in t[w.start():w.end()].lower()):
+        out["plan_win"] = {"time": f"{int(w.group(1)):02d}:{w.group(2)}" if w.group(1) else None, "direction": _dir(w.group(3))}
+        if not o and "ещ" in t[w.start():w.end()].lower():
             out.update(type="open", direction=out["plan_win"]["direction"], overlap=False, time=None, implied=True)
     lo = LOSS.search(t)
     if lo:
-        out["plan_loss"] = {"time": f"{int(lo.group(1)):02d}:{lo.group(2)}", "direction": _dir(lo.group(3)), "overlap": True}
+        out["plan_loss"] = {"time": f"{int(lo.group(1)):02d}:{lo.group(2)}" if lo.group(1) else None,
+                            "direction": _dir(lo.group(4)), "overlap": bool(lo.group(3))}
     elif LOSS_STOP.search(t):
         out["plan_loss"] = {"stop": True}
     if out:

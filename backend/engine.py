@@ -351,7 +351,8 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
     if sp.get("plan_win") or sp.get("plan_loss"):
         sess = await db.channel_sessions.find_one_and_update(key, {"$inc": {"gen": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         import recon
-        if (recon.candle_sync(ch) or result.get("status") == "skipped") and sess.get("last_minute") == minute and sess.get("last_direction"):
+        no_t = not ((sp.get("plan_win") or {}).get("time") or (sp.get("plan_loss") or {}).get("time"))
+        if (recon.candle_sync(ch) or result.get("status") == "skipped") and sess.get("last_direction") and (sess.get("last_minute") == minute or no_t):
             asyncio.create_task(run_plan_candle(uid, key, sess["gen"], sp, s, ch, sig))
         elif sess.get("last_open_price") and sess.get("last_minute") == minute:
             asyncio.create_task(run_plan(uid, key, sess["gen"], sp, s, ch, sig))
@@ -420,9 +421,17 @@ async def remember_open_price(uid, key, sig_id, p) -> None:
 
 async def run_plan(uid, key, gen, sp, s, ch, origin) -> None:
     plan_t = (sp.get("plan_win") or sp.get("plan_loss") or {}).get("time")
-    if not plan_t:
-        return
     local = msk_now(s)
+    if not plan_t:
+        # Timeless plan «на следующую свечу» → decide at the close of the trader's current candle
+        sess0 = await db.channel_sessions.find_one(key, {"_id": 0})
+        if not sess0 or sess0.get("gen") != gen or not sess0.get("last_minute"):
+            return
+        lh0, lm0 = map(int, sess0["last_minute"].split(":"))
+        target = local.replace(hour=lh0, minute=lm0, second=0, microsecond=0) + timedelta(minutes=1)
+        if (target - local).total_seconds() < -5:
+            target += timedelta(minutes=1)
+        plan_t = target.strftime("%H:%M")
     hh, mm = map(int, plan_t.split(":"))
     target = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
     wait = (target - local).total_seconds()
@@ -523,19 +532,36 @@ async def fire_wait(p: dict) -> None:
 
 async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
     """Plan «если зайдёт — X, если нет — перекрытие Y»: decide by the trader's candle and enter in the last part of the closing second."""
-    plan_t = (sp.get("plan_win") or sp.get("plan_loss") or {}).get("time")
-    if not plan_t:
-        return
+    pw, pl = sp.get("plan_win"), sp.get("plan_loss")
+    plan_t = (pw or pl or {}).get("time")
     local = msk_now(s)
-    hh, mm = map(int, plan_t.split(":"))
-    target = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    wait = (target - local).total_seconds()
-    if wait < 1.5 or wait > 1800:
-        return
-    await asyncio.sleep(max(0, wait - 10))
-    sess = await db.channel_sessions.find_one(key, {"_id": 0})
-    if not sess or sess.get("gen") != gen:
-        return
+    if plan_t:
+        hh, mm = map(int, plan_t.split(":"))
+        target = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        wait = (target - local).total_seconds()
+        if wait < 1.5 or wait > 1800:
+            return
+        await asyncio.sleep(max(0, wait - 10))
+        sess = await db.channel_sessions.find_one(key, {"_id": 0})
+        if not sess or sess.get("gen") != gen:
+            return
+    else:
+        # Timeless plan «на следующую свечу»: enter at the close of the trader's current candle
+        sess = await db.channel_sessions.find_one(key, {"_id": 0})
+        if not sess or sess.get("gen") != gen or not sess.get("last_minute"):
+            return
+        lh0, lm0 = map(int, sess["last_minute"].split(":"))
+        target = local.replace(hour=lh0, minute=lm0, second=0, microsecond=0) + timedelta(minutes=1)
+        if (target - local).total_seconds() < -5:
+            target += timedelta(minutes=1)  # candle just closed → aim at the next one
+        wait = (target - local).total_seconds()
+        if wait < 1.5 or wait > 1800:
+            return
+        await asyncio.sleep(max(0, wait - 10))
+        sess = await db.channel_sessions.find_one(key, {"_id": 0})
+        if not sess or sess.get("gen") != gen:
+            return
+        plan_t = target.strftime("%H:%M")
     day = msk_now(s).strftime("%Y%m%d")
     if (sess.get("executed") or {}).get(day + plan_t.replace(":", "")):
         return
