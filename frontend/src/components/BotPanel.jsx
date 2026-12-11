@@ -42,19 +42,23 @@ function PriorityBox({ f, set }) {
 
 function ForceStart({ refresh }) {
   const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState(null);
   const go = async () => {
-    if (!window.confirm("Снять ВСЕ блокировки и включить торговлю по всем каналам?\n\nБез сверки с брокером — если есть зависшие сделки, используйте «Восстановить торговлю».")) return;
+    if (!window.confirm("Снять ВСЕ блокировки входящих сделок на 100% и включить торговлю по всем каналам?\n\nСнимается всё: блокировка серии проигрышей, дневные лимиты, паузы каналов, фокус, фильтр волатильности, пропуск красной зоны, снимок графика, расписание каналов.\n\nБез сверки с брокером — если есть зависшие сделки, используйте «Восстановить торговлю».")) return;
     setBusy(true);
     const r = await call(() => api.post("/bot/force-start"), "Все блокировки сняты, торговля запущена");
-    if (r) refresh();
+    if (r) { setRemoved(r.removed || []); refresh(); }
     setBusy(false);
   };
   return (
-    <Button data-testid="force-start-btn" disabled={busy} onClick={go}
+    <div className="space-y-1">
+      <Button data-testid="force-start-btn" disabled={busy} onClick={go}
       className="w-full h-10 rounded-sm bg-[#00E676] text-black font-semibold text-sm hover:bg-[#00C853] disabled:opacity-50">
       <Zap size={16} className="mr-2" />
-      {busy ? "Запускаю…" : "Снять все блоки · Запустить торговлю"}
+      {busy ? "Запускаю…" : "Снять ВСЕ блокировки · Запустить торговлю"}
     </Button>
+    {removed?.length > 0 && <p data-testid="force-start-removed" className="text-[11px] text-[#00E676]">Снято: {removed.join(", ")}</p>}
+    </div>
   );
 }
 

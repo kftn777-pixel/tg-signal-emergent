@@ -533,9 +533,38 @@ async def bot_force_start(u: dict = Depends(get_current_user)):
     if (s.get("recovery_running_until") or "") > iso():
         raise HTTPException(409, "Дождитесь окончания сверки с брокером")
     counts = {}
+    # Content filters are blocks too: a 100% unlock turns them off for real placements.
+    filter_keys = [k for k in ("vol_filter", "red_skip") if s.get(k)]
+    channels_off_guard = []
+    for key in ("tg_channels", "yt_channels", "own_channels"):
+        for c in s.get(key, []):
+            if c.get("snap_guard") or (c.get("schedule") or "always") != "always":
+                channels_off_guard.append(str(c["id"]))
     await enable(uid, counts)
+    fields = {}
+    if filter_keys:
+        fields.update({k: False for k in filter_keys})
+    if channels_off_guard:
+        for key in ("tg_channels", "yt_channels", "own_channels"):
+            chans = (await get_settings(uid)).get(key, [])
+            changed = False
+            for c in chans:
+                if str(c["id"]) in channels_off_guard and (c.get("snap_guard") or (c.get("schedule") or "always") != "always"):
+                    c.pop("snap_guard", None)
+                    c["schedule"], c["hours"] = "always", []
+                    changed = True
+            if changed:
+                fields[key] = chans
+    if fields:
+        await update_settings(uid, fields)
+        if "tg_channels" in fields:
+            tg_for(uid).channels = {c["id"] for c in fields["tg_channels"]}
+    removed = ["блокировка серии проигрышей", "дневные лимиты", "пауза каналов", "фокус"] + \
+        ["фильтр волатильности" if "vol_filter" in filter_keys else None, "пропуск красной зоны" if "red_skip" in filter_keys else None,
+         f"снимок графика / расписание у {len(channels_off_guard)} кан." if channels_off_guard else None]
     from elog import event as elog_event
-    await elog_event(uid, "pocket", "warn", "Быстрый запуск торговли: все блокировки сняты", f"Каналы: {counts.get('channels_enabled')}, спецпроекты: {counts.get('projects_enabled')}")
+    await elog_event(uid, "pocket", "warn", "Быстрый запуск торговли: все блокировки сняты",
+                     f"Каналы: {counts.get('channels_enabled')}, спецпроекты: {counts.get('projects_enabled')}, фильтры: {len(filter_keys) + len(channels_off_guard)}")
     fresh = await get_settings(uid)
     return {
         "ok": True,
@@ -543,6 +572,7 @@ async def bot_force_start(u: dict = Depends(get_current_user)):
         "loss_block": engine.block_active(fresh),
         "channels_enabled": counts.get("channels_enabled", 0),
         "projects_enabled": counts.get("projects_enabled", 0),
+        "removed": [x for x in removed if x],
     }
 
 
