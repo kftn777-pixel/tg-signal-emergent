@@ -33,6 +33,8 @@
 - «Свои сигналы» settings: timeframe selectors incl. second-based (S5/S10/S15/S30), setup-check interval in seconds (0–3600, 0 = постоянная проверка). WR filter block («WR по истории») has «Обновление списка успешных, сек» field with suggested default 3600 (range 0–86400, 0 = off).
 - Cards surface per-signal diagnostic text, e.g. «Идёт проверка на истории — ожидайте 5–15 мин», «Pocket Option не подключён», «отсеяно по WR».
 - Bot-management panel: bypass toggle placed directly under the autotrading switch and quick-launch button; yellow highlight row signals active bypasses.
+- Schedule editor window «Расписание» (clock button per channel in Telegram/YouTube/«Свои сигналы» panels): three modes «Всегда» / «Авто» / «Только выбранные интервалы»; multiple intervals via «Добавить интервал» with start/end times and delete X; «Количество» field for how many recommendations to fill (default 5); selected weekdays shown green, AI-recommended days yellow; footer shows whether bot is trading now and why not.
+- History-driven suggestions are highlighted yellow in the editor; «Заполнить рекомендациями» button applies them in one click.
 
 ## Decisions, constraints & rationale
 
@@ -51,10 +53,4 @@
 - Backend signals endpoint supports paging, status filtering, text search.
 - «Свои сигналы»: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images. Signals issued only for rules-having strategies; Vortex indicator added as candle condition.
 - Second-based timeframes S5–S30 verified end-to-end by isolated test (parse → main engine → candle snapshot → Telegram, backup-bot duplication intact). Live Pocket Option trade not executable in this environment.
-- Scanner stall fixes applied (details compacted).
-- 24/7 WR filter: only pairs from the successful list are sent; list auto-refreshes on a configurable period (default 3600 s; 0 disables). During refresh, signal sending continues uninterrupted on the old list. `now()` in db.py returns datetime (used for list-age computation).
-- Signal-block bypasses: stored separately from normal filter settings so bypass is temporary/reversible; each bypass switch hooks into its specific pre-entry check in the trading path; non-persistent by design to avoid corrupting limits/schedules.
-
-## Open questions & assumptions
-
-- Autotest suite can't run in this environment; verification of the bypass toggle and WR-list refresh cycle on live deploy…
+- 24/7 WR filter: only pairs from the successful list are sent; list auto-refreshes on a configurable period (default 3600 s; 0 disables). During refresh, signal sending continu…
