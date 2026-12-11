@@ -20,31 +20,36 @@
 - Navigation pattern: feed panel header link («ИСТОРИЯ СИГНАЛОВ →») plus a top-nav button; new views get their own route (e.g. `/history`).
 - Notification UX pattern: alerts fire only for new valid signals after load; one sound per signal, no duplicates across polls.
 - Desktop notifications require one-time permission via a single-click button; sound plays automatically where browser APIs allow; alert/notify APIs must be guarded against failure/unavailability (safe no-op fallbacks).
-- Special project page: «АВТОСТАРТ» button sits next to «Начать копирование»; autostart state persists across visits; lifecycle events (эфир начался/закончился) are written to the special-project journal.
-- Browser constraint surfaced in UX: Chrome requires a user gesture for screen capture; when autostart can't capture, fall back to sound + desktop notification («Спецпроект: эфир начался») + journal message prompting manual start.
+- Special project page: «АВТОСТАРТ» next to «Начать копирование»; autostart state persists; lifecycle events (эфир начался/закончился) go to the journal.
+- Browser constraint: Chrome requires user gesture for screen capture; when autostart can't capture, fall back to sound + desktop notification + journal message prompting manual start.
 
 ## Decisions, constraints & rationale
 
-- Good Trade card format (table-style, Russian: покупка/продажа, "Время", "Перекрытие до 3x") is parsed deterministically:
-  - "Перекрытие до 3x" must NOT be treated as a separate overlap command.
-  - "Время" label is recognized as scheduled entry time.
+- Telegram ingestion uses Telethon (user session), not Bot API — Bot API concepts (`rich_message.blocks`/table cells) don't apply; table posts arrive as plain message text and are parsed.
+- Signal reception has three fallback layers: direct text parsing of Good Trade cards; vision-model transcription of image-only posts (image text is never discarded); empty posts (no text/media) are now logged as skipped with reason instead of being silently dropped.
+- Good Trade card format parsed deterministically (Russian: покупка/продажа, "Время", "Перекрытие до 3x"):
+  - "Перекрытие до 3x" is an overlap limit, NOT a separate overlap command.
+  - "Время" label is the scheduled entry time; the post's publication timestamp (corner) is a separate field and is not used as entry time.
   - Deterministic card result takes precedence over trained channel memory.
-  - Pair matching tolerates OCR lowercase output (e.g. `chfnok otc` → `CHFNOK OTC`).
-- Alert helper is a standalone module isolated from the dashboard, enabling syntax-only validation; reused for special-project notifications.
-- Special-project autostart: backend exposes a "is live stream on" check per project link (reusing existing YouTube live-stream lookup); frontend polls every 30 s; copying auto-starts/stops with the stream; if project copying is disabled in settings, autostart warns in journal instead of enabling.
-- Backend signals endpoint extended with paging, status filtering, and text search; underlying stored data unchanged.
-- History built entirely from already-stored signals (no schema changes).
-- Deploy-verification technique agreed with user: (1) Railway Deployments tab shows latest build with Success status and commit id; (2) new UI element / route in incognito (cache-bypass); (3) live API probe (e.g. `GET /api/signals?status=error&limit=5`) — filtered response proves new backend, unfiltered list means old version still running.
-- JSX validation workflow: use esbuild standalone transform (works without installed node_modules) to validate frontend files; backend checked via compile check.
-- Dependency management: existing peer-version conflict between calendar package and `date-fns`; use legacy peer resolution without changing declared dependencies.
-- Runs with `python3` only (no `python` alias); no test runner installed — verification uses syntax checks + direct parser smoke tests.
-- An optional AI package may fail on import during smoke tests; the deterministic parser is isolated from optional deps so it can be tested standalone.
-- Full frontend builds may be impossible in the environment (package installs can time out); communicate verification limitations clearly.
+  - Pair matching tolerates OCR lowercase (e.g. `chfnok otc` → `CHFNOK OTC`).
+  - Verified example: «CAD/CHF OTC · Время 08:13 МСК · продажа · экспирация 1 минута · Перекрытие до 3x» → CADCHF, put, entry 08:13, 60s expiry.
+- Signal stores entry time as written in the card; no timezone conversion (user hasn't requested local-time display).
+- Alert helper is a standalone module isolated from the dashboard; reused for special-project notifications.
+- Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; if project copying is disabled in settings, autostart warns in journal instead of enabling.
+- Backend signals endpoint supports paging, status filtering, text search; history built from stored signals (no schema changes).
+- Deploy-verification technique agreed with user: Railway Deployments tab (Success + commit id); new UI element in incognito; live API probe (filtered vs unfiltered `/api/signals` response).
+- JSX validated via esbuild standalone transform (no node_modules needed); backend via compile check; `python3` only (no `python` alias); no test runner — syntax checks + parser smoke tests.
+- Optional AI package may fail on import during smoke tests; deterministic parser isolated so it tests standalone.
+- Calendar package / `date-fns` peer conflict: use legacy peer resolution without changing declared dependencies.
+- Full frontend builds may time out in environment; communicate verification limitations clearly.
+- Diagnostic workflow for missing signals: check journal for what the copier actually passed to the model BEFORE testing GPT/model behavior (user's stated debugging order).
 
 ## Open questions & assumptions
 
 - Whether all Good Trade card variants (other expiries, layouts, languages) are covered — only the one-minute sample format is verified.
-- Whether other channels/formats are misclassified by the same overlap/expiry logic.
-- Full frontend build not verified; runtime behavior of notifications, history page (paging, filters, routing), and special-project autostart unconfirmed — needs manual click-through in preview.
+- Whether image-only posts' vision transcription reliably extracts all table fields.
+- Full frontend build not verified; runtime behavior of notifications, history page, special-project autostart unconfirmed — needs manual click-through.
 - Actual Railway deployment of recent updates not yet confirmed by user; live URL unknown.
-- Whether the pre-granted capture permission reliably persists across sessions for full autostart without manual confirmation.
+- Whether pre-granted capture permission persists across sessions for full autostart.
+- Whether user wants local (Samara) time shown in Signals journal in addition to card time — offered, awaiting answer.
+- Screenshot-based format claims about the source post are unconfirmable; exact card layout known only from verified samples.
