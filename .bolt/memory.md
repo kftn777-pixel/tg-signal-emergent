@@ -29,32 +29,28 @@
 - Manual override UX in the feed: for planned if/else entries, each row shows Форс (direction choice) and Отмена buttons; buttons disappear once the 1-second decision window begins.
 - Telegram channel panel rows include a green «1-я сделка» button opening a dialog with pair (free text), entry time, direction (покупка/продажа); «Запустить сделку» enabled only once direction is chosen.
 - Channel rules UI: in the per-channel «ИИ» dialog, a «Правила канала» block at the top (plain-text textarea, «Сохранить правила», confirmation), above the «Памятка» section.
-- Telegram panel: new block «Резервный бот (дублирование прослушивания)» for bot token setup (token verified and stored server-side, never displayed); per-channel toggle «дубль ботом» acts as the individual duplication trigger per channel.
+- Telegram panel: «Резервный бот (дублирование прослушивания)» block for bot token setup (token verified and stored server-side, never displayed); per-channel toggle «дубль ботом».
 - Strategy rules screen shows which strategy conditions are not verifiable from candles as warnings, without blocking.
+- «Свои сигналы» settings include timeframe selectors incl. second-based ones (S5/S10/S15/S30) and a setup-check interval field in seconds (0–3600, 0 = постоянная проверка).
 
 ## Decisions, constraints & rationale
 
-- Telegram ingestion uses Telethon (user session), not Bot API, as the primary path.
-- Backup relay bot (Bot API, long polling) is implemented: it relays messages only from channels where the per-channel «дубль ботом» toggle is enabled. Bot token is stored in server settings (verified on save, not exposed in UI or memory); bot must be added to channels as admin for Telegram to show messages.
-- Dedupe: both Telethon and the backup bot claim messages in `tg_deliveries` keyed by `uid:chat_id:msg_id`; first source to claim processes the message, the duplicate copy is dropped — no double trade. Non-enabled channels ignored by relay; photo media follows same pipeline (downloaded and read by the same vision model); media errors are caught, not fatal.
+- Telegram ingestion uses Telethon (user session) as primary path; backup relay bot (Bot API, long polling) relays only from channels with «дубль ботом» enabled; bot token stored in server settings (verified on save, not exposed). Bot must be added to channels as admin.
+- Dedupe: both sources claim messages in `tg_deliveries` keyed by `uid:chat_id:msg_id`; first claim processes, duplicate dropped. Photo media follows same pipeline (downloaded, read by same vision model); media errors caught, not fatal.
 - Channel ID normalization: string vs numeric Telegram IDs matched type-insensitively.
-- Good Trade card format parsed deterministically (Russian: покупка/продажа, "Время", "Перекрытие до 3x"):
-  - "Перекрытие до 3x" is an overlap limit, NOT a separate overlap command; "Время" is the scheduled entry time (stored as written, no timezone conversion).
-  - Deterministic card result takes precedence over trained channel memory.
-  - Pair matching tolerates OCR lowercase.
-- Lateness rules: delay measured only from Telegram publication to start of processing (own AI time excluded); image messages limit raised to 3 minutes; AI vision retries run in parallel; reading time stored in signal (`image_ai_seconds` etc.).
-- Image+caption handling: every image sent to vision model with its caption in a single request (original Telegram photo, not screenshot); caption taken from both Telethon fields; ambiguous vision results not discarded (image direction as fallback); weak answers trigger retries with intensified instruction; per-signal trace info logged.
-- Stake sizing strategy modes: standalone «Мартингейл»; combined modes «% от баланса + Мартингейл» and «Фикс. + Мартингейл» (base stake multiplied on loss, reset after win; real and virtual trades; combined keys whitelisted server-side; labels in stats and history). Martingale step persistence fixed so the next entry after a loss uses the increased stake.
-- Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» set only when explicitly said; direction token may land in 3rd or 4th capture group.
-  - Timing: candle result evaluated 1 s before close, trade placed instantly on next candle; price queries capped at 0.4 s; stake unblocked before status DB writes.
-- Manual overrides: backend endpoints for force (explicit direction) and cancel; force unblocks stake first; both only until the 1-second window opens.
+- Good Trade card format parsed deterministically (Russian: покупка/продажа, "Время", "Перекрытие до 3x"); "Перекрытие до 3x" is an overlap limit, not a command; "Время" stored as written (no TZ conversion); deterministic card result beats trained channel memory; pair matching tolerates OCR lowercase.
+- Lateness rules: delay measured from Telegram publication to processing start (own AI time excluded); image messages limit 3 min; AI vision retries run in parallel; reading time stored per signal (`image_ai_seconds` etc.).
+- Image+caption: sent to vision model together (original Telegram photo); ambiguous results kept (image direction as fallback); weak answers trigger retries with intensified instruction; per-signal trace logged.
+- Stake sizing: standalone «Мартингейл»; combined «% от баланса + Мартингейл» and «Фикс. + Мартин­гейл» (multiplied on loss, reset on win; real and virtual; combined keys whitelisted server-side). Martingale step persistence fixed so post-loss entry uses increased stake.
+- Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» only when explicit; direction token may land in 3rd/4th capture group. Candle result evaluated 1 s before close; price queries capped at 0.4 s; stake unblocked before status DB writes.
+- Manual overrides: backend force (explicit direction) and cancel endpoints; force unblocks stake first; both only until the 1-second window opens.
 - «1-я сделка» flow: empty pair → session's announced pair; unknown pair switches session (with hint); empty time → immediate trade; direction mandatory; duplicate-guard per minute.
-- Channel memory (chmodel) with corrections via «ИИ» button; per-signal corrections feed the same memory.
-- Per-channel rules: stored with channel memory, top priority in AI parsing (above memo and defaults), applied immediately on save, no restart.
-- Alert helper is a standalone module; reused for special-project notifications.
-- Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback is sound + desktop notification + journal message.
+- Channel memory (chmodel) with corrections via «ИИ» button; per-signal corrections feed same memory. Per-channel rules: stored with memory, top priority in parsing, applied immediately, no restart.
+- Alert helper is a standalone module, reused for special-project notifications.
+- Special-project autostart: backend "is live stream on" check per link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback = sound + desktop notification + journal message.
 - Backend signals endpoint supports paging, status filtering, text search.
-- «Свои сигналы» image storage: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images.
-- Scan cycle issues signals only for signals that have rules; training runs even if some images are unreadable.
-- Own-signals rule validation: unsupported conditions surface as warnings in the rules UI, not blocking. Vortex indicator added as a genuinely candle-computed condition.
-- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser …
+- «Свои сигналы» image storage: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images. Scan issues signals only for rules-having strategies; rule validation warnings non-blocking; Vortex indicator added as candle-computed condition.
+- Second-based timeframes: Pocket Option-style S5/S10/S15/S30 added alongside M1/M5/M15 for «Свои сигналы». Setup-check interval is seconds, 0–3600, where 0 = continuous check (no longer minute-cycled, previous 60 s cap removed). Signal text/labels/error messages updated across the path; old tests updated accordingly. Isolated test verified real issuance: S30 parsed, passed to main signal engine, candle snapshot sent to Telegram, backup-bot duplication intact. Live Pocket Option trade not executable in this environment; path verified by isolated test.
+- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser…
+
+## Open questions & assumptions
