@@ -31,6 +31,7 @@
 - Telegram panel: «Резервный бот (дублирование прослушивания)» block for token setup (token never displayed); per-channel toggle «дубль ботом».
 - Strategy rules screen shows unverifiable-from-candles conditions as non-blocking warnings.
 - «Свои сигналы» settings: timeframe selectors incl. second-based (S5/S10/S15/S30), setup-check interval in seconds (0–3600, 0 = постоянная проверка). WR filter block («WR по истории») has «Обновление списка успешных, сек» field with suggested default 3600 (range 0–86400, 0 = off).
+- Auto-refresh of best pairs (24/7 scan): explicit on/off toggle; manual interval field 0–86400 s; «apply AI recommendation» button plus explanation of why that period was chosen. Toggle off = current pair list kept, no new history checks; enabling with 0 interval substitutes the recommended period.
 - Cards surface per-signal diagnostic text, e.g. «Идёт проверка на истории — ожидайте 5–15 мин», «Pocket Option не подключён», «отсеяно по WR».
 - Bot-management panel: bypass toggle placed directly under the autotrading switch and quick-launch button; yellow highlight row signals active bypasses.
 - Schedule editor window «Расписание» (clock button per channel in Telegram/YouTube/«Свои сигналы» panels): three modes «Всегда» / «Авто» / «Только выбранные интервалы»; multiple intervals via «Добавить интервал» with start/end times and delete X; «Количество» field for how many recommendations to fill (default 5); selected weekdays shown green, AI-recommended days yellow; footer shows whether bot is trading now and why not.
@@ -52,5 +53,4 @@
 - Special-project autostart: backend "is live" check per link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback = sound + desktop notification + journal.
 - Backend signals endpoint supports paging, status filtering, text search.
 - «Свои сигналы»: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images. Signals issued only for rules-having strategies; Vortex indicator added as candle condition.
-- Second-based timeframes S5–S30 verified end-to-end by isolated test (parse → main engine → candle snapshot → Telegram, backup-bot duplication intact). Live Pocket Option trade not executable in this environment.
-- 24/7 WR filter: only pairs from the successful list are sent; list auto-refreshes on a configurable period (default 3600 s; 0 disables). During refresh, signal sending continu…
+- Second-based timeframes S5–S30 verified end-to-end by isolated test (parse → main engine…
