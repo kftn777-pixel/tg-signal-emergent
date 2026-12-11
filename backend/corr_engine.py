@@ -181,6 +181,8 @@ def analyze(raw: list, rules: dict, tz_off_h: int = 0) -> dict:
 ADD = [{"t": "body", "i": -1, "op": ">", "v": 0.4}, {"t": "rsi", "period": 14, "op": ">", "v": 60},
        {"t": "trend", "dir": "up", "lookback": 10, "min_pct": 0.05}, {"t": "bb", "side": "upper", "period": 20, "k": 2.0}]
 SPACE = {"stoch_double": {"level": (65, 92, 1), "lookback": (12, 60, 1), "min_dip": (1, 25, 1)},
+         "stoch_cross": {"within": (1, 5, 1), "zone": (35, 65, 1)},
+         "vortex_align": {"within": (1, 5, 1), "fast_period": (2, 5, 1), "slow_period": (10, 30, 1)},
          "stoch": {"v": (60, 95, 1)},
          "double": {"lookback": (15, 80, 1), "tol_pct": (0.03, 0.5, 0.01)},
          "rsi": {"v": (10, 90, 1)}, "bb": {"k": (1.0, 3.0, 0.1)}, "trend": {"lookback": (3, 40, 1), "min_pct": (0.0, 0.5, 0.01)},

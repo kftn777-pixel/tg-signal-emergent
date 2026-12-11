@@ -2,7 +2,7 @@
 import math
 from fastapi import HTTPException
 
-TYPES = {"colors", "rsi", "stoch", "stoch_double", "vortex", "double", "ema_cross", "price_vs_ema", "bb", "body", "wick", "breakout", "level", "trend"}
+TYPES = {"colors", "rsi", "stoch", "stoch_cross", "stoch_double", "vortex", "vortex_align", "double", "ema_cross", "price_vs_ema", "bb", "body", "wick", "breakout", "level", "trend"}
 
 
 def validate_conditions(conds):
@@ -14,7 +14,7 @@ def validate_conditions(conds):
         if not isinstance(c, dict) or c.get("t") not in TYPES:
             invalid("неподдерживаемое условие стратегии")
         t = c["t"]
-        for key in ("period", "smooth", "d", "fast", "slow", "within", "lookback"):
+        for key in ("period", "smooth", "d", "fast", "slow", "fast_period", "slow_period", "within", "lookback"):
             if key in c and (not isinstance(c[key], int) or isinstance(c[key], bool) or not 1 <= c[key] <= 200):
                 invalid(f"{key}: целое число от 1 до 200")
         for key in ("v", "tol_pct", "min_pct", "min_dip", "level", "k"):
@@ -32,8 +32,10 @@ def validate_conditions(conds):
             invalid("неверная сторона условия")
         if "dir" in c and c["dir"] not in ("up", "down"):
             invalid("направление условия должно быть up/down")
-        if t == "vortex" and "dir" not in c:
-            invalid("для Vortex укажите направление пересечения")
+        if t in ("vortex", "vortex_align", "stoch_cross") and "dir" not in c:
+            invalid("для индикаторного пересечения укажите направление")
         if t in ("body", "wick") and not 0 <= c.get("v", 0.5) <= 1:
             invalid("доля тела/тени должна быть от 0 до 1")
+        if t == "stoch_cross" and not 0 <= c.get("zone", 50) <= 100:
+            invalid("зона пересечения Stochastic должна быть от 0 до 100")
     return conds
