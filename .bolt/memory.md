@@ -11,7 +11,8 @@
 - Manual control surface on the dashboard: force/cancel of a planned entry before the 1-second decision window, and manual launch of the session's first trade per channel.
 - Per-channel custom rules: each channel can have its own parsing rules written in plain words, stored with channel memory and prioritized during signal parsing.
 - Trading execution targets Pocket Option; broker-side messages may be confused with app-generated errors.
-- Bot management panel includes a master «Отключение блокировок сигналов» toggle: temporarily bypasses 8 pre-entry block checks (channel focus, channel pause, schedule, loss-streak pause, daily limits, volatility filter, red-zone skip, chart-snapshot check) without altering their settings; individual bypass per check via an "i" mini-window with explanations and per-item switches. Yellow indicator «Отключено блокировок: N из 8» when any active. Critical protections never bypassed: trade-off switch, subscription, Pocket Option connection, stuck-trade guard. Distinct from the destructive «Снять ВСЕ блокировки» button which resets settings permanently.
+- Bot management panel includes a master «Отключение блокировок сигналов» toggle: temporarily bypasses 8 pre-entry block checks (channel focus, channel pause, schedule, loss-streak pause, daily limits, volatility filter, red-zone skip, chart-snapshot check) without altering their settings; individual bypass per check via an "i" mini-window. Yellow indicator «Отключено блокировок: N из 8» when any active. Critical protections never bypassed: trade-off switch, subscription, Pocket Option connection, stuck-trade guard. Distinct from the destructive «Снять ВСЕ блокировки» button which resets settings permanently.
+- Global product principle (user-mandated): AI history-profit-based recommendations should appear next to every configurable interval throughout the project, not just in one window.
 
 ## Brand personality & voice
 
@@ -34,8 +35,11 @@
 - Auto-refresh of best pairs (24/7 scan): explicit on/off toggle; manual interval field 0–86400 s; «apply AI recommendation» button plus explanation of why that period was chosen. Toggle off = current pair list kept, no new history checks; enabling with 0 interval substitutes the recommended period.
 - Cards surface per-signal diagnostic text, e.g. «Идёт проверка на истории — ожидайте 5–15 мин», «Pocket Option не подключён», «отсеяно по WR».
 - Bot-management panel: bypass toggle placed directly under the autotrading switch and quick-launch button; yellow highlight row signals active bypasses.
-- Schedule editor window «Расписание» (clock button per channel in Telegram/YouTube/«Свои сигналы» panels): three modes «Всегда» / «Авто» / «Только выбранные интервалы»; multiple intervals via «Добавить интервал» with start/end times and delete X; «Количество» field for how many recommendations to fill (default 5); selected weekdays shown green, AI-recommended days yellow; footer shows whether bot is trading now and why not.
-- History-driven suggestions are highlighted yellow in the editor; «Заполнить рекомендациями» button applies them in one click.
+- Schedule editor window «Расписание»: modes «Всегда» / «Авто» / «Только выбранные интервалы»; multiple intervals via «Добавить интервал»; «Количество» field (default 5); selected weekdays green, AI-recommended days yellow; footer shows whether bot is trading now and why not; «Заполнить рекомендациями» applies suggestions in one click.
+- Unified AI-recommendation pattern (yellow hints, shared component in kit.jsx): 
+  - Bot control panel: hint next to «Экспирация по умолч.» showing best expiry by profit (e.g. «1 мин — максимальная прибыль +85$ по 13 сделкам за 30 дней») with «Применить рекомендацию ИИ» button; list of best trading hours under notification clock.
+  - «Свои сигналы» setup-check interval: hint recommending 30–60 s to avoid missed 24/7 entries.
+  - Hints hidden (not misleading) when insufficient trade history exists.
 
 ## Decisions, constraints & rationale
 
@@ -43,7 +47,7 @@
 - Dedupe: sources claim messages in `tg_deliveries` keyed by `uid:chat_id:msg_id`; first claim wins. Photo media follows same pipeline; media errors caught, not fatal.
 - Channel ID normalization: string vs numeric Telegram IDs matched type-insensitively.
 - Good Trade card format parsed deterministically (Russian tokens, «Перекрытие до 3x» = overlap limit; «Время» stored as written); deterministic card result beats channel memory; pair matching tolerates OCR lowercase.
-- Lateness: delay measured from Telegram publication to processing start; image limit 3 min; vision retries parallel; reading time per signal (`image_ai_seconds` etc.). Image+caption sent together; ambiguous results kept (image direction fallback); weak answers trigger intensified retries; per-signal trace logged.
+- Lateness: delay measured from Telegram publication to processing start; image limit 3 min; vision retries parallel; per-signal trace logged. Image+caption sent together; ambiguous results kept (image direction fallback); weak answers trigger intensified retries.
 - Stake sizing: standalone «Мартингейл»; combined «% от баланса + Мартингейл» / «Фикс. + Мартингейл» (multiplied on loss, reset on win; combined keys whitelisted server-side). Post-loss entry uses increased stake.
 - Session plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; candle evaluated 1 s before close; price queries capped 0.4 s; stake unblocked before status DB writes.
 - Manual overrides: backend force/cancel endpoints; force unblocks stake first; allowed only until the 1-second window.
@@ -51,6 +55,4 @@
 - Channel memory (chmodel) with corrections via «ИИ» button; per-signal corrections feed same memory; per-channel rules top priority, applied immediately without restart.
 - Alert helper is a standalone module, reused for special-project notifications.
 - Special-project autostart: backend "is live" check per link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback = sound + desktop notification + journal.
-- Backend signals endpoint supports paging, status filtering, text search.
-- «Свои сигналы»: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images. Signals issued only for rules-having strategies; Vortex indicator added as candle condition.
-- Second-based timeframes S5–S30 verified end-to-end by isolated test (parse → main engine…
+- Backend signals endpoint supports paging, status filter…
