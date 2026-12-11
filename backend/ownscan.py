@@ -10,6 +10,8 @@ from db import db, get_settings, iso, now
 
 log = logging.getLogger("ownscan")
 
+_inflight: set = set()
+
 
 def history_allowed(d, combo):
     if not d.get("wr_filter", True):
@@ -47,6 +49,12 @@ async def _ensure_history(uid, d, po_connected):
     if history.get("combos"):
         return True
     if history.get("running"):
+        # Stale flag after a server restart: run_history only sets it while in-process.
+        if (uid, d["id"]) not in ownsig._hist_busy:
+            log.info("own scan: clearing stale history flag for %s/%s", uid[:12], d["id"])
+            await db.own_signals.update_one({"user_id": uid, "id": d["id"]}, {"$set": {"history.running": False}})
+            if po_connected:
+                asyncio.create_task(ownsig.run_history(uid, d["id"]))
         return False
     if not po_connected:
         return False
@@ -61,6 +69,16 @@ async def scan_user(uid, sigs):
     import candle_rules as cr
     import focus
     from hub import po_for
+    if uid in _inflight:
+        return
+    _inflight.add(uid)
+    try:
+        return await _scan_user(uid, sigs, ownsig, cr, focus, po_for)
+    finally:
+        _inflight.discard(uid)
+
+
+async def _scan_user(uid, sigs, ownsig, cr, focus, po_for):
     token = str(uuid.uuid4())
     stamp = iso()
     try:
@@ -90,10 +108,13 @@ async def scan_user(uid, sigs):
             return
         assets = await ownsig._assets(po)
         # Fetch candles per-TF; partial success is better than total failure.
+        # Keep the whole pass within ~5 min even with many (second-based) timeframes.
+        tfs = sorted({t for d in due for t in (d.get("timeframes") or ownsig.TFS)})
+        budget = max(40, min(150, 300 // len(tfs)))
         data, errors = {}, []
-        for tf in sorted({t for d in due for t in (d.get("timeframes") or ownsig.TFS)}):
+        for tf in tfs:
             try:
-                data[tf] = await ownsig._candles(po, assets, tf, 80)
+                data[tf] = await ownsig._candles(po, assets, tf, 80, budget)
             except Exception as e:
                 errors.append(f"{ownsig.tf_label(tf)}: {type(e).__name__}")
                 log.warning("own candles tf=%s: %s", tf, e)
