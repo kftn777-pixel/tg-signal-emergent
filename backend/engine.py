@@ -100,6 +100,9 @@ def channel_meta(s: dict, chat_id):
 
 MAX_DELAY = 20
 MAX_DELAY_VOICE = 45
+# Vision read of an image can legitimately take 30–90 s; that processing time must
+# not count toward the lateness guard (only Telegram's own posting delay does).
+MAX_DELAY_IMAGE = 180
 FX = {"EUR", "USD", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD", "CNH", "SGD", "HKD", "NOK", "SEK", "TRY", "ZAR", "MXN", "PLN",
       "RUB", "INR", "BRL", "AED", "SAR", "QAR", "KES", "EGP", "MAD", "NGN", "UAH", "THB", "IDR", "MYR", "PHP", "VND", "LBP",
       "JOD", "OMR", "BHD", "TND", "DZD", "CLP", "COP", "ARS", "HUF", "CZK", "DKK", "BDT", "PKR", "YER", "XAU", "XAG"}
@@ -176,7 +179,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     prev = await attach_report(uid, sig, rp, s) if rp else None
     card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
-    max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else MAX_DELAY
+    max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else (MAX_DELAY_IMAGE if sig.get("image_status") == "read" else MAX_DELAY)
     if sp and sp["type"] == "open" and captured_at and now().timestamp() - captured_at > max_delay and not entry_is_pending(sp.get("time"), s["signal_tz"]):
         note = f"Опоздание {int(now().timestamp() - captured_at)} сек (> {max_delay}) — пропущено"
         await set_signal(sig["id"], status="skipped", parsed={"is_signal": False, "session": sp}, note=note)
@@ -221,7 +224,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         return {**sig, "status": "error", "note": note}
 
     if captured_at and (parsed.get("is_overlap") or parsed.get("is_signal")):
-        delay = now().timestamp() - captured_at
+        delay = now().timestamp() - captured_at - (sig.get("image_ai_seconds") or 0)
         if delay > max_delay and not entry_is_pending(parsed.get("entry_time"), s["signal_tz"]):
             note = f"Опоздание {int(delay)} сек (> {max_delay}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed=parsed, note=note)

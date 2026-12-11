@@ -252,7 +252,8 @@ class TelegramManager:
         if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels) or not self.on_message:
             return
         message = event.message
-        if not event.raw_text and not has_media(message):
+        message_text = getattr(event, "raw_text", None) or getattr(message, "raw_text", None) or getattr(message, "message", None)
+        if not message_text and not has_media(message):
             # Diagnose "invisible" posts (tables/rich content): log what arrived, before any filtering.
             markup = bool(getattr(message, "reply_markup", None))
             media = getattr(message, "media", None)

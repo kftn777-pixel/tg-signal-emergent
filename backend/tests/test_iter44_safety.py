@@ -186,8 +186,8 @@ def test_07_telegram_media_transport_session(loop,isolated,monkeypatch):
     uid,db,po=isolated
     # Telethon event/download and OCR response MOCKED; actual delivery/session/shared feed are not mocked.
     calls=[]
-    async def read(images,caption):
-        calls.append((images,caption));return {'asset':'EURUSD','otc':True,'signal_text':'','visible_text':'EUR/USD OTC','ambiguous':False}
+    async def read(images,caption,focus=False):
+        calls.append((images,caption,focus));return {'asset':'EURUSD','otc':True,'direction':'call','signal_text':'','visible_text':'EUR/USD OTC','ambiguous':False}
     monkeypatch.setattr(tg_media,'read_images',read)
     manager=TelegramManager();manager.uid=uid;manager.channels={-4400}
     manager.client=NS(download_media=AsyncMock(side_effect=lambda m,**k:f'img{m.id}'.encode()))
@@ -208,7 +208,8 @@ def test_07_telegram_media_transport_session(loop,isolated,monkeypatch):
         assert row['parsed']['asset']=='EURUSD' and row['parsed']['direction']=='call',row
         await manager._handler(event(4,photo=False,doc=True))
         await manager._handler(event(5,'EUR/USD OTC',True))
-        assert len(calls)==3
+        # Main read + mandatory focused re-read because a caption is present.
+        assert len(calls)==4 and calls[-1][2] is True and calls[-1][0]==[b'img5']
         for n,side in ((6,'download'),(7,'parse')):
             if side=='download':manager.client.download_media=AsyncMock(side_effect=ValueError('TEST_bad_download'))
             else:

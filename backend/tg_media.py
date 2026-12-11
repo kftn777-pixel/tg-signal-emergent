@@ -314,8 +314,9 @@ async def deliver(manager, messages, chat_id):
 
     caption_parts = []
     for m in messages:
-        if m.raw_text:
-            caption_parts.append(m.raw_text)
+        raw_text = getattr(m, "raw_text", None) or getattr(m, "message", None)
+        if raw_text:
+            caption_parts.append(str(raw_text))
         page = _webpage(m)
         if page:
             page_text = "\n".join(str(getattr(page, key, "") or "") for key in ("title", "description"))
@@ -375,7 +376,8 @@ async def deliver(manager, messages, chat_id):
             elif is_web_preview(m):
                 kind_counts["webpage"] += 1
         kinds_str = ", ".join(f"{k}:{v}" for k, v in kind_counts.items() if v)
-        extra.update(image_count=len(visuals), image_status="read", image_kinds=kinds_str)
+        extra.update(image_count=len(visuals), image_status="read", image_kinds=kinds_str,
+                     image_sent_to_ai=True, image_caption_present=bool(caption))
         if caption:
             extra["image_caption"] = caption[:4000]
         try:
@@ -392,17 +394,21 @@ async def deliver(manager, messages, chat_id):
                     raise ValueError("Telegram не передал медиа")
                 img = await to_image_bytes(data, m)
                 image_bytes_list.append(img)
+            ai_started = asyncio.get_running_loop().time()
             out = await _read_with_retry(image_bytes_list, caption, retries=2)
             if out.get("ambiguous"):
                 extra["image_ambiguous"] = True
             needs_focus = bool(caption or out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
             if needs_focus:
-                focused = []
-                for image_bytes in image_bytes_list:
+                # Parallel focused re-reads: one image per vision call, results merged in message order.
+                extra["image_focus_retry"] = True
+                async def read_one(image_bytes):
                     try:
-                        focused.append(await _read_with_retry([image_bytes], caption, retries=1, focus=True))
+                        return await _read_with_retry([image_bytes], caption, retries=1, focus=True)
                     except Exception as e:
                         log.warning("Focused vision read failed for %s: %s", chat_id, type(e).__name__)
+                        return {}
+                focused = await asyncio.gather(*(read_one(b) for b in image_bytes_list))
                 for candidate in focused:
                     if candidate.get("asset") or candidate.get("direction") or candidate.get("signal_text") or candidate.get("visible_text"):
                         out = {**out, **{k: v for k, v in candidate.items() if v not in (None, "")}}
@@ -430,6 +436,7 @@ async def deliver(manager, messages, chat_id):
             if not text and extra.get("image_pair"):
                 text = f"{asset[:3]}/{asset[3:]}{' OTC' if extra['image_pair']['otc'] else ''}"
             extra["image_context_only"] = not caption and not signal_text and not audios
+            extra["image_ai_seconds"] = round(asyncio.get_running_loop().time() - ai_started, 1)
         except Exception as e:
             err_msg = str(e) or type(e).__name__
             log.warning("Visual read failed for %s: %s — %s", chat_id, type(e).__name__, err_msg)
