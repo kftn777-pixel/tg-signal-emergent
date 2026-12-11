@@ -26,7 +26,7 @@
 - Special project page: «АВТОСТАРТ» next to «Начать копирование»; autostart state persists; lifecycle events go to the journal.
 - Inline AI-correction UX: per-signal link «✎ ИИ понял неверно? Исправить» on each row in feed and history (shared component); after saving, row shows «Исправлено: …». Hidden for manually injected test signals (no channel).
 - Manual override UX in the feed: for planned if/else entries (status «В работе», candle not yet closed), each row shows Форс (direction choice, immediate execution) and Отмена buttons; buttons disappear once the 1-second decision window begins.
-- Telegram channel panel rows include a green «1-я сделка» button for manual first-trade launch with direction choice; duplicate-guard plus hint if session pair unknown.
+- Telegram channel panel rows include a green «1-я сделка» button: it now opens a dialog with three fields — pair (free text, e.g. «EURUSD» / «EUR/USD OTC»), entry time (e.g. «14:05»), direction (покупка/продажа). «Запустить сделку» enabled only once direction is chosen.
 - Channel rules UI: in the per-channel «ИИ» dialog, a «Правила канала» block at the top with a plain-text textarea, a «Сохранить правила» button, and «Сохранённые правила» confirmation shown after save. It sits above the «Памятка» (AI-learned memory) section.
 
 ## Decisions, constraints & rationale
@@ -48,12 +48,10 @@
   - Direction token may land in 3rd or 4th capture group; parser takes whichever is filled.
   - Candle-sync fallback path for voice/video time-less plans; explicit-time phrasings keep working.
   - Timing rule: candle result evaluated 1 s before close, trade placed instantly on next candle; price queries capped at 0.4 s; stake unblocked before status DB writes; order assigned to new candle's open.
-- Manual overrides: backend endpoints for force (explicit direction) and cancel; force reuses plan's known directions, unblocks stake first; both only until the 1-second window opens. «1-я сделка» endpoint per channel with duplicate-guard and known-pair requirement.
+- Manual overrides: backend endpoints for force (explicit direction) and cancel; force reuses plan's known directions, unblocks stake first; both only until the 1-second window opens.
+- «1-я сделка» flow: dialog accepts pair, entry time, direction. Empty pair → session's already-announced pair; entering an unknown/other pair switches the session to it (with a hint if unrecognized). Empty time → trade placed immediately; specified time is awaited precisely. Direction is mandatory. Duplicate-guard kept: entry for that minute already executed → informed.
 - Channel memory (chmodel) with corrections, accessible via Telegram section → «ИИ» button per channel; per-signal corrections feed the same memory.
-- Per-channel custom rules (new):
-  - Rules stored together with channel memory, written in simple words; saved via dedicated backend endpoint.
-  - Rules take top priority in AI parsing: above the learned channel memo (памятка) and above system-wide defaults; applied to every message of that channel.
-  - Rules take effect immediately on save, no restart needed.
+- Per-channel custom rules: stored with channel memory, written in simple words, saved via dedicated backend endpoint; top priority in AI parsing (above learned memo and system defaults), applied to every message of that channel, effective immediately on save (no restart).
 - Alert helper is a standalone module isolated from the dashboard; reused for special-project notifications.
 - Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; disabled copying → journal warning. Chrome requires user gesture for screen capture; fallback is sound + desktop notification + journal message.
 - Backend signals endpoint supports paging, status filtering, text search.
@@ -68,4 +66,4 @@
 - New media-type handling and channel ID normalization not yet verified against real Telegram traffic.
 - Per-signal correction UI not yet verified live.
 - Per-channel rules feature not yet verified live (backend + frontend build checked only).
-- Actual Railway deployment status of recent changes to be confirmed by user.
+- Updated «1-я сделка» dialog (pair/time/direction) not yet verified live on a real channel; Railway deployment to …
