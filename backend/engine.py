@@ -475,11 +475,11 @@ def _late_s(s: dict, hhmm) -> float:
     return d + 86400 if d < -43200 else d
 
 
-async def _candle_now(po, po_asset: str, m_ts: int):
+async def _candle_now(po, po_asset: str, m_ts: int, timeout: float = 3.0):
     """(open of the 1-min candle starting at m_ts, latest price) from PO per-second ticks."""
     for sym in (po_asset,) + ((po_asset + "_otc",) if not po_asset.endswith("_otc") else ()):
         try:
-            tk = await asyncio.wait_for(po.client.ticks(sym, int(time.time() - m_ts) + 5), 3)
+            tk = await asyncio.wait_for(po.client.ticks(sym, int(time.time() - m_ts) + 5), timeout)
         except Exception:
             continue
         if tk:
@@ -589,11 +589,15 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
     try:
         await asyncio.sleep(max(0, t_ts - DECIDE - time.time()))
         po = po_for(uid)
-        op, cur = await _candle_now(po, po_asset, m_ts) if po.connected else (None, None)
+        # The whole decision must fit into the DECIDE window (1 s before the close) so the trade fires instantly on the next candle
+        op, cur = await _candle_now(po, po_asset, m_ts, timeout=0.4) if po.connected else (None, None)
         if op is None:
             op = sess.get("last_open_price")
         if cur is None:
-            cur, _ = await prices.get_price(po, po_asset, sess["asset"])
+            try:
+                cur, _ = await asyncio.wait_for(prices.get_price(po, po_asset, sess["asset"]), 0.4)
+            except Exception:
+                cur = None
         if op is None or cur is None:
             await set_signal(sig["id"], status="skipped", note="Нет цены свечи трейдера — вход по плану отменён")
             return
@@ -615,6 +619,8 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
                 return
         br = {"direction": plan["direction"], **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
                                                  if plan.get("overlap") and cur_s.get("last_signal_id") else {})}
+        if not fut.done():
+            fut.set_result(br)  # release the waiting trade FIRST — bookkeeping must not delay the entry
         await db.channel_sessions.update_one(key, {"$set": {"step": step, "last_signal_id": sig["id"], "last_open_price": None, "last_direction": plan["direction"],
                                                             "last_minute": plan_t, "updated_at": iso(), f"executed.{day}{plan_t.replace(':', '')}": plan["direction"]}})
         if origin.get("id"):
