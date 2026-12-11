@@ -101,6 +101,33 @@ async def delete_project(pid: str, u: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
+_live_cache: dict = {}
+
+
+@router.get("/projects/{pid}/live")
+async def project_live(pid: str, u: dict = Depends(get_current_user)):
+    """Is the project's broadcast on air now (for the auto-start button)."""
+    p = await _mine(u["user_id"], pid)
+    url = (p.get("url") or "").strip()
+    if not url:
+        return {"live": False, "video_id": None, "fixed": False}
+    import re
+    m = re.search(r"(?:v=|youtu\.be/|/live/|embed/)([\w-]{11})", url)
+    if m:
+        return {"live": True, "video_id": m.group(1), "fixed": True}
+    import yt_monitor
+    t, cached = _live_cache.get(pid, (0.0, None))
+    if time.time() - t < 55:
+        return {"live": bool(cached), "video_id": cached, "fixed": False}
+    try:
+        vid = await yt_monitor.find_live(yt_monitor.normalize_link(url))
+    except Exception as e:
+        log.warning("special live %s: %s", pid, e)
+        vid = None
+    _live_cache[pid] = (time.time(), vid)
+    return {"live": bool(vid), "video_id": vid, "fixed": False}
+
+
 async def _connect(uid: str, p: dict, account: str) -> None:
     s = await get_settings(uid)
     ssid = p.get(f"ssid_{account}") or (s.get("po_ssid_demo") if account == "demo" else s.get("po_ssid_real"))

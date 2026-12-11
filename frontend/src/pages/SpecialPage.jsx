@@ -15,6 +15,7 @@ import ReverseAnalysis from "@/components/special/ReverseAnalysis";
 import { Shuffle } from "lucide-react";
 import { Panel, btnGhost, btnPrimary, inputCls } from "@/components/kit";
 import { api, call } from "@/lib/api";
+import { playSignalAlert } from "@/lib/signalAlerts";
 import { FocusButton } from "@/components/FocusButton";
 
 const ytId = (url) => (url || "").match(/(?:v=|youtu\.be\/|\/live\/|embed\/)([\w-]{11})/)?.[1];
@@ -82,6 +83,9 @@ function NewProject({ onDone }) {
 function Copier({ p }) {
   const frameEl = useRef(null);
   const [log, setLog] = useState([]);
+  const [auto, setAuto] = useState(() => localStorage.getItem(`special_auto_${p.id}`) === "1");
+  const [live, setLive] = useState(null);
+  const capRef = useRef(null);
   const onChunk = useRef(() => {});
   onChunk.current = async (blob) => {
     const fd = new FormData(); fd.append("file", blob, "chunk.webm");
@@ -92,9 +96,46 @@ function Copier({ p }) {
     } catch { /* ignore */ }
   };
   const cap = useCapture(frameEl, !!p.ahead, onChunk);
+  capRef.current = cap;
   const vid = ytId(p.url);
   const post = useCallback((image, at) => api.post(`/special/projects/${p.id}/frame`, { image, captured_at: at }), [p.id]);
-  const onTrade = (t) => setLog((l) => [`${new Date().toLocaleTimeString()} ${t.asset}${t.otc ? " OTC" : ""} ${t.direction === "call" ? "▲" : "▼"} ${t.amount ? `$${t.amount}` : ""} → копирую`, ...l].slice(0, 30));
+  const onTrade = (t) => setLog((l) => [`${new Date().toLocaleTimeString()} ${t.asset}${t.otc ? " OTC" : ""} ${t.direction === "call" ? "▲" : "▼"} ${t.amount ? `${t.amount}` : ""} → копирую`, ...l].slice(0, 30));
+  // Auto-start: poll live status, start capture when the broadcast begins, stop when it ends.
+  useEffect(() => {
+    if (!auto) return undefined;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const { data } = await api.get(`/special/projects/${p.id}/live`);
+        if (stop) return;
+        setLive(data);
+        const cap = capRef.current;
+        if (data.live && !cap.stream) {
+          if (!p.enabled) { setLog((l) => [`${new Date().toLocaleTimeString()} автостарт: эфир начался, но копирование проекта выключено в настройках`, ...l].slice(0, 30)); return; }
+          playSignalAlert();
+          try {
+            if (window.Notification?.permission === "granted") new window.Notification("Спецпроект: эфир начался", { body: `${p.name} — включаю копирование` });
+          } catch { /* ignore */ }
+          setLog((l) => [`${new Date().toLocaleTimeString()} эфир начался — включаю копирование`, ...l].slice(0, 30));
+          await cap.start();
+          if (!capRef.current.stream) {
+            setLog((l) => [`${new Date().toLocaleTimeString()} автостарт: браузер требует подтвердить захват — нажмите «Начать копирование»`, ...l].slice(0, 30));
+          }
+        } else if (!data.live && cap.stream) {
+          setLog((l) => [`${new Date().toLocaleTimeString()} эфир закончился — останавливаю копирование`, ...l].slice(0, 30));
+          cap.stop();
+        }
+      } catch { /* ignore */ }
+    };
+    tick();
+    const t = setInterval(tick, 30000);
+    return () => { stop = true; clearInterval(t); };
+  }, [auto, p.id, p.enabled]);
+  const toggleAuto = () => {
+    const v = !auto;
+    setAuto(v);
+    localStorage.setItem(`special_auto_${p.id}`, v ? "1" : "0");
+  };
   return (
     <div className="flex flex-col gap-2">
       {vid && <iframe ref={frameEl} data-testid="special-iframe" title="live" className="w-full aspect-video border border-zinc-800" allow="autoplay; encrypted-media" src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=1`} />}
@@ -103,8 +144,15 @@ function Copier({ p }) {
         {cap.stream
           ? <Button data-testid="special-capture-stop" onClick={cap.stop} className={btnGhost}>Остановить копирование</Button>
           : <Button data-testid="special-capture-start" onClick={cap.start} className={btnPrimary} disabled={!p.enabled}>Начать копирование</Button>}
+        <Button type="button" data-testid="special-autostart" onClick={toggleAuto} title="Сам включит копирование, когда у трейдера начнётся эфир, и выключит, когда закончится"
+          className={`h-8 rounded-sm border text-xs ${auto ? "bg-white text-black border-white font-semibold" : "border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800"}`}>
+          {auto ? "АВТОСТАРТ ВКЛ" : "АВТОСТАРТ"}
+        </Button>
         <span className="text-zinc-400 flex-1">Выберите эту вкладку (или вкладку с эфиром) — бот смотрит на экран несколько раз в секунду и шлёт кадр ИИ, как только в рамке что-то изменилось.</span>
       </div>
+      {auto && !live && <div data-testid="special-autostart-waiting" className="text-[11px] text-zinc-500">Автостарт: проверяю эфир…</div>}
+      {auto && live && !live.live && <div data-testid="special-autostart-waiting" className="text-[11px] text-zinc-500">Автостарт: жду эфир — включу копирование автоматически.</div>}
+      {auto && live?.live && <div data-testid="special-autostart-live" className="text-[11px] text-[#00E676]">Автостарт: эфир идёт — копирование {cap.stream ? "работает" : "запускается…"}.</div>}
       {cap.stream && p.ahead && <div data-testid="special-ahead-audio" className={`text-[11px] ${cap.hasAudio ? "text-violet-300" : "text-[#FF9500]"}`}>{cap.hasAudio
         ? "Сигнал заранее: слушаю голос трейдера и читаю экран — вход ровно в объявленную минуту."
         : "Сигнал заранее: звук не передан — читаю только экран. Чтобы слушать голос, перезапустите копирование и включите «Поделиться звуком вкладки»."}</div>}
