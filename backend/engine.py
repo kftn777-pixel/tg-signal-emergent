@@ -171,7 +171,8 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         return {**sig, "status": "ignored", "note": note}
     mode = (ch or {}).get("parse_mode", "auto")
     viewer = sig["source"] == "youtube" and sig.get("staff") is False
-    rp = parse_report(text) if chat_id is not None and not viewer else None
+    has_visual = sig.get("image_status") == "read"
+    rp = parse_report(text) if chat_id is not None and not viewer and not has_visual else None
     prev = await attach_report(uid, sig, rp, s) if rp else None
     card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
@@ -260,6 +261,10 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         asyncio.create_task(execute(uid, sig["id"], p, ch))
         return {**sig, "status": "executing", "parsed": p}
 
+    image_direction = sig.get("image_direction")
+    if not parsed.get("is_signal") and pair and image_direction in ("call", "put"):
+        parsed = {**parsed, "is_signal": True, "asset": pair["asset"], "otc": bool(pair.get("otc")), "direction": image_direction,
+                  "expiry_seconds": parsed.get("expiry_seconds") or s["default_expiry"], "entry_time": parsed.get("entry_time")}
     if not parsed["is_signal"]:
         await set_signal(sig["id"], status="ignored", parsed=parsed, note="Не сигнал")
         return {**sig, "status": "ignored", "parsed": parsed}

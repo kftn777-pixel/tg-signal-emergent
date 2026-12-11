@@ -258,18 +258,27 @@ async def _render_tgs(data: bytes) -> bytes:
 
 # ── GPT vision call ───────────────────────────────────────────────────────────
 
-async def read_images(images: list, caption: str) -> dict:
+FOCUS_PROMPT = """
+Сейчас важнее всего прочитать именно текст на этом изображении и подпись Telegram.
+Перепиши видимые строки сигнала дословно, включая пару, OTC, время, направление, экспирацию и условие «если/не зайдёт».
+Не возвращай ambiguous=true только потому, что рядом есть график или лишние элементы: используй текст сообщения как главный источник.
+Если на изображении виден один сигнал, верни его поля даже при наличии посторонних элементов.
+"""
+
+
+async def read_images(images: list, caption: str, focus: bool = False) -> dict:
     attachments = [ImageContent(image_base64=await asyncio.to_thread(normalized_image, d)) for d in images]
+    system = PROMPT + (FOCUS_PROMPT if focus else "")
     chat = LlmChat(api_key=llm_key(), session_id=f"tg-image-{uuid.uuid4()}",
-                   system_message=PROMPT).with_model(*model_for("openai", "gpt-5.4-mini"))
-    return await read_json(chat, UserMessage(text=f"Подпись сообщения: {caption[:4000] or '(нет подписи)'}", file_contents=attachments), timeout=45)
+                   system_message=system).with_model(*model_for("openai", "gpt-5.4-mini"))
+    return await read_json(chat, UserMessage(text=f"Подпись Telegram этого изображения: {caption[:4000] or '(нет подписи)'}", file_contents=attachments), timeout=45)
 
 
-async def _read_with_retry(images: list, caption: str, retries: int = 1) -> dict:
+async def _read_with_retry(images: list, caption: str, retries: int = 1, focus: bool = False) -> dict:
     last_err = None
     for attempt in range(1 + retries):
         try:
-            return await read_images(images, caption)
+            return await read_images(images, caption, focus=focus)
         except Exception as e:
             last_err = e
             if attempt < retries:
@@ -381,9 +390,22 @@ async def deliver(manager, messages, chat_id):
                     raise ValueError("Telegram не передал медиа")
                 img = await to_image_bytes(data, m)
                 image_bytes_list.append(img)
-            out = await _read_with_retry(image_bytes_list, caption)
+            out = await _read_with_retry(image_bytes_list, caption, retries=2)
             if out.get("ambiguous"):
-                raise ValueError("Неоднозначный сигнал на изображениях")
+                extra["image_ambiguous"] = True
+            needs_focus = bool(out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
+            if needs_focus:
+                focused = []
+                for image_bytes in image_bytes_list:
+                    try:
+                        focused.append(await _read_with_retry([image_bytes], caption, retries=1, focus=True))
+                    except Exception as e:
+                        log.warning("Focused vision read failed for %s: %s", chat_id, type(e).__name__)
+                for candidate in focused:
+                    if candidate.get("asset") or candidate.get("direction") or candidate.get("signal_text") or candidate.get("visible_text"):
+                        out = {**out, **{k: v for k, v in candidate.items() if v not in (None, "")}}
+                        if candidate.get("asset") and candidate.get("direction"):
+                            break
             asset = alias_asset(out.get("asset")) if out.get("asset") else None
             if asset and known_asset(asset):
                 extra["image_pair"] = {"asset": asset, "otc": out.get("otc") is True}
