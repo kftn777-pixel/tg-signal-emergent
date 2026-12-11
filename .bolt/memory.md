@@ -32,6 +32,7 @@
 - Telegram panel: «Резервный бот (дублирование прослушивания)» block for bot token setup (token verified and stored server-side, never displayed); per-channel toggle «дубль ботом».
 - Strategy rules screen shows which strategy conditions are not verifiable from candles as warnings, without blocking.
 - «Свои сигналы» settings include timeframe selectors incl. second-based ones (S5/S10/S15/S30) and a setup-check interval field in seconds (0–3600, 0 = постоянная проверка).
+- «Свои сигналы» cards surface per-signal status text, e.g. «Идёт проверка на истории — ожидайте 5–15 мин», «Pocket Option не подключён», «отсеяно по WR» — used as diagnostic surface when scanning stalls.
 
 ## Decisions, constraints & rationale
 
@@ -41,7 +42,7 @@
 - Good Trade card format parsed deterministically (Russian: покупка/продажа, "Время", "Перекрытие до 3x"); "Перекрытие до 3x" is an overlap limit, not a command; "Время" stored as written (no TZ conversion); deterministic card result beats trained channel memory; pair matching tolerates OCR lowercase.
 - Lateness rules: delay measured from Telegram publication to processing start (own AI time excluded); image messages limit 3 min; AI vision retries run in parallel; reading time stored per signal (`image_ai_seconds` etc.).
 - Image+caption: sent to vision model together (original Telegram photo); ambiguous results kept (image direction as fallback); weak answers trigger retries with intensified instruction; per-signal trace logged.
-- Stake sizing: standalone «Мартингейл»; combined «% от баланса + Мартингейл» and «Фикс. + Мартин­гейл» (multiplied on loss, reset on win; real and virtual; combined keys whitelisted server-side). Martingale step persistence fixed so post-loss entry uses increased stake.
+- Stake sizing: standalone «Мартингейл»; combined «% от баланса + Мартингейл» and «Фикс. + Мартингейл» (multiplied on loss, reset on win; real and virtual; combined keys whitelisted server-side). Martingale step persistence fixed so post-loss entry uses increased stake.
 - Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» only when explicit; direction token may land in 3rd/4th capture group. Candle result evaluated 1 s before close; price queries capped at 0.4 s; stake unblocked before status DB writes.
 - Manual overrides: backend force (explicit direction) and cancel endpoints; force unblocks stake first; both only until the 1-second window opens.
 - «1-я сделка» flow: empty pair → session's announced pair; unknown pair switches session (with hint); empty time → immediate trade; direction mandatory; duplicate-guard per minute.
@@ -51,6 +52,4 @@
 - Backend signals endpoint supports paging, status filtering, text search.
 - «Свои сигналы» image storage: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images. Scan issues signals only for rules-having strategies; rule validation warnings non-blocking; Vortex indicator added as candle-computed condition.
 - Second-based timeframes: Pocket Option-style S5/S10/S15/S30 added alongside M1/M5/M15 for «Свои сигналы». Setup-check interval is seconds, 0–3600, where 0 = continuous check (no longer minute-cycled, previous 60 s cap removed). Signal text/labels/error messages updated across the path; old tests updated accordingly. Isolated test verified real issuance: S30 parsed, passed to main signal engine, candle snapshot sent to Telegram, backup-bot duplication intact. Live Pocket Option trade not executable in this environment; path verified by isolated test.
-- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser…
-
-## Open questions & assumptions
+- «Свои сигналы» scanner stall fixes (after user reported sig…
