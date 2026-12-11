@@ -520,8 +520,23 @@ async def signal_test(body: TestSignalIn, u: dict = Depends(get_current_user)):
 
 
 @api.get("/signals")
-async def signals(limit: int = Query(50, ge=1, le=200), u: dict = Depends(get_current_user)):
-    return await db.signals.find({"user_id": uid_of(u)}, {"_id": 0}).sort("received_at", -1).limit(limit).to_list(limit)
+async def signals(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    status: Optional[str] = None,
+    q: Optional[str] = None,
+    u: dict = Depends(get_current_user),
+):
+    filt: dict = {"user_id": uid_of(u)}
+    if status:
+        filt["status"] = status
+    if q:
+        filt["$or"] = [
+            {"text": {"$regex": re.escape(q), "$options": "i"}},
+            {"channel": {"$regex": re.escape(q), "$options": "i"}},
+        ]
+    cur = db.signals.find(filt, {"_id": 0}).sort("received_at", -1).skip(offset)
+    return await cur.limit(limit).to_list(limit)
 
 
 @api.get("/trades")

@@ -88,6 +88,7 @@ export default function SignalFeed({ signals, refresh, signalAlerts }) {
         <Bell size={12} /> {alertLabel}
       </button>
       <Link to="/recon" data-testid="signal-feed-recon-link" className="text-[10px] font-mono text-violet-400 hover:text-violet-300">СВЕРКА И СТАТИСТИКА →</Link>
+      <Link to="/history" data-testid="signal-feed-history-link" className="text-[10px] font-mono text-sky-400 hover:text-sky-300">ИСТОРИЯ СИГНАЛОВ →</Link>
     </div>}>
       <div className="flex gap-2 mb-3">
         <Textarea

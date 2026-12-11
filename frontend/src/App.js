@@ -16,6 +16,7 @@ import LogsPage from "@/pages/LogsPage";
 import ListenPage from "@/pages/ListenPage";
 import HelpPage from "@/pages/HelpPage";
 import OwnSignalsPage from "@/pages/OwnSignalsPage";
+import SignalHistoryPage from "@/pages/SignalHistoryPage";
 import ResourcesPage from "@/pages/ResourcesPage";
 import { LinkLoginPage, ResetPage } from "@/pages/EmailAuthPages";
 import HelpWidget from "@/components/help/HelpWidget";
@@ -49,6 +50,7 @@ function AppRouter() {
       <Route path="/recon" element={<Protected><ReconPage /></Protected>} />
       <Route path="/special" element={<Protected><SpecialPage /></Protected>} />
       <Route path="/own" element={<Protected><OwnSignalsPage /></Protected>} />
+      <Route path="/history" element={<Protected><SignalHistoryPage /></Protected>} />
       <Route path="/resources" element={<Protected admin><ResourcesPage /></Protected>} />
       <Route path="/logs" element={<Protected><LogsPage /></Protected>} />
       <Route path="/support" element={<Protected><SupportPage /></Protected>} />

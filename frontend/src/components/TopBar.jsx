@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { SystemTester } from "@/components/SystemTester";
-import { Activity, AlertTriangle, LogOut, CreditCard, Shield, LayoutDashboard, Trophy, MessageCircle, BarChart3, Mic, Rocket, ScrollText, HelpCircle, Crosshair, ClipboardCheck, Gauge } from "lucide-react";
+import { Activity, AlertTriangle, LogOut, CreditCard, Shield, LayoutDashboard, Trophy, MessageCircle, BarChart3, Mic, Rocket, ScrollText, HelpCircle, Crosshair, ClipboardCheck, Gauge, History } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { fmtDate } from "@/lib/api";
 import LangSwitch from "@/components/LangSwitch";
@@ -58,6 +58,7 @@ export default function TopBar({ status }) {
         <NavLink to="/listen" icon={Mic} label="Слушать эфир" testId="nav-listen" />
         <NavLink to="/special" icon={Rocket} label="Спецпроекты" testId="nav-special" />
         <NavLink to="/own" icon={Crosshair} label="Свои сигналы" testId="nav-own" />
+        <NavLink to="/history" icon={History} label="История сигналов" testId="nav-history" />
         <NavLink to="/ratings" icon={Trophy} label="Рейтинг" testId="nav-ratings" />
         <NavLink to="/billing" icon={CreditCard} label="Подписка" testId="nav-billing" />
         <NavLink to="/support" icon={MessageCircle} label="Поддержка" testId="nav-support" />
