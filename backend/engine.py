@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pymongo import ReturnDocument
 from prices import CRYPTO
 from db import db, get_settings, update_settings, now, iso, STRATEGIES
-from signal_parser import parse_signal
+from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX
 from session_parser import parse_session, parse_report
 from hub import po_for, tg_for
 from auth import access_info
@@ -161,7 +161,8 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     viewer = sig["source"] == "youtube" and sig.get("staff") is False
     rp = parse_report(text) if chat_id is not None and not viewer else None
     prev = await attach_report(uid, sig, rp, s) if rp else None
-    sp = parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None
+    card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
+    sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
     max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else MAX_DELAY
     if sp and sp["type"] == "open" and captured_at and now().timestamp() - captured_at > max_delay:
         note = f"Опоздание {int(now().timestamp() - captured_at)} сек (> {max_delay}) — пропущено"
@@ -190,7 +191,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
                 await ensure_pair(uid, sig, ch, alias_asset(asp["asset"]), asp["otc"])
             await set_signal(sig["id"], ahead=True)
             return await handle_session(uid, sig, asp, s, ch)
-    if mode == "session":
+    if mode == "session" and not card:
         await set_signal(sig["id"], status="ignored", note="Сессионный режим: сообщение не распознано")
         return {**sig, "status": "ignored"}
     try:
