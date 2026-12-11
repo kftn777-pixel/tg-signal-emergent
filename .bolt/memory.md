@@ -37,12 +37,17 @@
   - "Перекрытие до 3x" is an overlap limit, NOT a separate overlap command; "Время" is the scheduled entry time (stored as written, no timezone conversion).
   - Deterministic card result takes precedence over trained channel memory.
   - Pair matching tolerates OCR lowercase (e.g. `chfnok otc` → `CHFNOK OTC`).
-- Lateness rule: a signal with a future entry time is NOT discarded as late even if OCR/vision took >20 s; it waits until its scheduled entry time.
-- Image+caption handling (latest fix, per user report that images with text comments were being dropped):
+- Lateness rules (updated after "не проходит" report on image+caption messages):
+  - Lateness measured only from message publication in Telegram to start of processing — own AI-processing time is excluded from the delay calculation.
+  - Image messages: lateness limit raised to 3 minutes (was 20 s, which AI vision reading of 30–90 s almost always exceeded).
+  - Retry AI vision requests run in parallel, not sequentially.
+  - AI reading time measured and stored in signal (`image_ai_seconds` etc.).
+- Image+caption handling:
   - Every Telegram image is sent to the vision model together with its text caption in a single request (original Telegram photo at best quality — NOT a browser screenshot).
-  - Ambiguous vision results are no longer discarded; image-derived direction used as fallback.
-  - Caption no longer mis-flagged as a report before vision parsing.
-  - If the vision answer is weak/ambiguous, each image is retried separately with an intensified "read the text" instruction.
+  - Caption is taken from both Telethon message fields for reliability; caption no longer mis-flagged as a report before vision parsing.
+  - Ambiguous vision results are not discarded; image-derived direction used as fallback.
+  - Weak/ambiguous vision answers trigger per-image retries with intensified "read the text" instruction.
+  - Trace info logged per signal: image sent to AI y/n, caption present y/n, retry done, reading duration.
 - Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» set only when explicitly said; direction token may land in 3rd or 4th capture group.
   - Timing: candle result evaluated 1 s before close, trade placed instantly on next candle; price queries capped at 0.4 s; stake unblocked before status DB writes.
 - Manual overrides: backend endpoints for force (explicit direction) and cancel; force unblocks stake first; both only until the 1-second window opens.
@@ -59,6 +64,6 @@
 
 - Whether all Good Trade card variants (other expiries, layouts, languages) are covered — only the one-minute sample format is verified.
 - Whether vision transcription of image-only posts reliably extracts all table fields.
-- New image+caption combined-parsing flow not yet verified live on real Telegram traffic; Railway deployment to confirm.
+- New image+caption combined-parsing flow with updated lateness rules not yet verified live on real Telegram traffic; Railway deployment and a real test message with image+caption required, then check «История сигналов» trace info.
 - Per-signal correction UI and per-channel rules feature not yet verified live (build/compile checks only).
 - Updated «1-я сделка» dialog not yet verified live on a real channel.
