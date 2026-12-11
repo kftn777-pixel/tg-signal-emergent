@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pymongo import ReturnDocument
 from prices import CRYPTO
 from db import db, get_settings, update_settings, now, iso, STRATEGIES
-from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX
+from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX, PAIR_RX, OTC_RX, DIR_WORD, ENTRY_RX, SKIP_RX, expiry_from_text
 from session_parser import parse_session, parse_report
 from hub import po_for, tg_for
 from auth import access_info
@@ -135,6 +135,84 @@ def known_asset(a) -> bool:
     return (len(a) == 6 and a[:3] in FX and a[3:] in FX) or a in COMMOD or any(a == c + q for c in CRYPTO for q in ("USD", "USDT", ""))
 
 
+PARTIAL_TTL = 15 * 60
+_PARTIAL: dict = {}
+
+
+def _partial_key(uid: str, chat_id, ch) -> tuple:
+    return uid, str((ch or {}).get("merge_with") or chat_id)
+
+
+def _partial_fields(text: str) -> dict:
+    if SKIP_RX.search(text or ""):
+        return {}
+    fields = {}
+    m = PAIR_RX.search(text or "")
+    if m:
+        fields["asset"] = alias_asset(m.group(1) + m.group(2))
+        fields["otc"] = bool(OTC_RX.search(text))
+    d = DIR_WORD.search(text or "")
+    if d:
+        word = d.group(1).lower()
+        fields["direction"] = "call" if word.startswith(("вверх", "выше", "call", "up", "buy", "покуп")) or word in ("🔼", "⬆", "📈") else "put"
+    expiry = expiry_from_text(text or "")
+    if expiry and 5 <= expiry <= 14400:
+        fields["expiry_seconds"] = expiry
+    entry = ENTRY_RX.search(text or "")
+    if entry:
+        fields["entry_time"] = f"{int(entry.group(1)):02d}:{entry.group(2)}"
+    return fields
+
+
+async def _merge_partial(uid: str, sig: dict, ch, text: str, fields: dict = None, mark: bool = True, allow_complete: bool = False):
+    if sig.get("channel_id") is None:
+        return None
+    key = _partial_key(uid, sig["channel_id"], ch)
+    old = _PARTIAL.get(key)
+    if old and old["expires_at"] <= time.time():
+        _PARTIAL.pop(key, None)
+        old = None
+    part = fields if fields is not None else _partial_fields(text)
+    if not part:
+        return None
+    if part.get("asset") and old:
+        merged = {**{k: v for k, v in old.items() if k not in ("otc",)}, **part} if not old.get("asset") else {**(old or {}), **part}
+    elif part.get("asset"):
+        merged = dict(part)
+    else:
+        merged = {**(old or {}), **part}
+    merged.pop("expires_at", None)
+    if merged.get("asset") and merged.get("direction") and (old or allow_complete):
+        _PARTIAL.pop(key, None)
+        return {"parsed": {"is_signal": True, "asset": merged["asset"], "otc": bool(merged.get("otc")),
+                            "direction": merged["direction"], "expiry_seconds": merged.get("expiry_seconds"),
+                            "entry_time": merged.get("entry_time")}}
+    if merged.get("asset") and merged.get("direction") and not allow_complete:
+        return None
+    merged["expires_at"] = time.time() + PARTIAL_TTL
+    _PARTIAL[key] = merged
+    if not mark:
+        return None
+    labels = []
+    if merged.get("asset"):
+        labels.append(f"пара {merged['asset']}{' OTC' if merged.get('otc') else ''}")
+    if merged.get("direction"):
+        labels.append("направление принято")
+    if merged.get("expiry_seconds"):
+        labels.append(f"экспирация {merged['expiry_seconds']} сек")
+    if merged.get("entry_time"):
+        labels.append(f"вход {merged['entry_time']}")
+    note = "Часть сигнала принята: " + ", ".join(labels) + ". Жду недостающую пару или направление."
+    partial = {"is_signal": False, "partial": {k: v for k, v in merged.items() if k != "expires_at"}}
+    await set_signal(sig["id"], status="ignored", parsed=partial, note=note)
+    return {"result": {**sig, "status": "ignored", "parsed": partial, "note": note}}
+
+
+def _clear_partial(uid: str, sig: dict, ch) -> None:
+    if sig.get("channel_id") is not None:
+        _PARTIAL.pop(_partial_key(uid, sig["channel_id"], ch), None)
+
+
 def linked_ids(s: dict, chat_id) -> list:
     ids = {chat_id}
     for c in s["tg_channels"] + s.get("yt_channels", []):
@@ -189,6 +267,18 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     prev = await attach_report(uid, sig, rp, s) if rp else None
     card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
+    partial = None
+    if sp and sp["type"] == "pair":
+        part = await _merge_partial(uid, sig, ch, text, {"asset": alias_asset(sp["asset"]), "otc": bool(sp["otc"])}, mark=False)
+        if part and part.get("parsed"):
+            parsed = part["parsed"]
+            partial = part
+            await ensure_pair(uid, sig, ch, parsed["asset"], parsed["otc"])
+            sp = None
+        else:
+            return await handle_session(uid, sig, sp, s, ch)
+    elif sp:
+        _clear_partial(uid, sig, ch)
     max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else (MAX_DELAY_IMAGE if sig.get("image_status") == "read" else MAX_DELAY)
     if sp and sp["type"] == "open" and captured_at and now().timestamp() - captured_at > max_delay and not entry_is_pending(sp.get("time"), s["signal_tz"]):
         note = f"Опоздание {int(now().timestamp() - captured_at)} сек (> {max_delay}) — пропущено"
@@ -202,6 +292,13 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "ignored", "note": note}
     if sp:
         return await handle_session(uid, sig, sp, s, ch)
+    if not partial:
+        partial = await _merge_partial(uid, sig, ch, text)
+    if partial:
+        if partial.get("parsed"):
+            parsed = partial["parsed"]
+        else:
+            return partial["result"]
     import recon
     if recon.candle_sync(ch) and (sig["source"] == "telegram" or (sig["source"] == "youtube" and sig.get("origin") not in ("voice", "video"))):
         import ahead
@@ -217,21 +314,31 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
                 await ensure_pair(uid, sig, ch, alias_asset(asp["asset"]), asp["otc"])
             await set_signal(sig["id"], ahead=True)
             return await handle_session(uid, sig, asp, s, ch)
-    if mode == "session" and not card:
+    if mode == "session" and not card and not partial:
         await set_signal(sig["id"], status="ignored", note="Сессионный режим: сообщение не распознано")
         return {**sig, "status": "ignored"}
     try:
-        import chmodel
-        parsed = await parse_signal(text, await chmodel.memory(uid, chat_id, db) if chat_id is not None else None)
+        if partial:
+            pass
+        else:
+            import chmodel
+            parsed = await parse_signal(text, await chmodel.memory(uid, chat_id, db) if chat_id is not None else None)
         if parsed.get("asset"):
             if re.search(r"OTC|ОТС", str(parsed["asset"]), re.I):
                 parsed["otc"] = True
             parsed["asset"] = alias_asset(parsed["asset"])
     except Exception as e:
-        log.exception("parse failed")
-        note = f"Ошибка распознавания: {e}"
-        await set_signal(sig["id"], status="error", note=note)
-        return {**sig, "status": "error", "note": note}
+        fallback = await _merge_partial(uid, sig, ch, text, allow_complete=True)
+        if fallback:
+            if fallback.get("parsed"):
+                parsed = fallback["parsed"]
+            else:
+                return fallback["result"]
+        else:
+            log.exception("parse failed")
+            note = f"Ошибка распознавания: {e}"
+            await set_signal(sig["id"], status="error", note=note)
+            return {**sig, "status": "error", "note": note}
 
     if captured_at and (parsed.get("is_overlap") or parsed.get("is_signal")):
         delay = now().timestamp() - captured_at - (sig.get("image_ai_seconds") or 0)
