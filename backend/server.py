@@ -322,7 +322,10 @@ async def tg_dialogs(u: dict = Depends(get_current_user)):
 
 async def _save_channels(uid: str, channels: list) -> list:
     await update_settings(uid, {"tg_channels": channels})
-    tg_for(uid).channels = {c["id"] for c in channels}
+    tg = tg_for(uid)
+    tg.channels = {c["id"] for c in channels}
+    if tg.authorized:
+        asyncio.create_task(tg.replay_recent())
     return channels
 
 

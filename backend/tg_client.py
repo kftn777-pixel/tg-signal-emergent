@@ -22,6 +22,7 @@ CODE_TYPES = {
 
 DEAD_SESSION = (AuthKeyDuplicatedError, AuthKeyUnregisteredError, SessionRevokedError, UserDeactivatedError)
 DEAD_MSG = "Telegram завершил сессию (она использовалась одновременно с другого IP или была отозвана). Войдите заново — желательно по QR-коду."
+HISTORY_REPLAY_LIMIT = 20
 
 
 def friendly(e: Exception) -> str:
@@ -188,6 +189,7 @@ class TelegramManager:
         self.me = await c.get_me()
         await self._ev("info", f"Telegram подключён: {getattr(self.me, 'first_name', '')}")
         c.add_event_handler(self._handler, events.NewMessage())
+        await self._replay_recent(c)
         self._watch = asyncio.create_task(self._watchdog(c))
 
     async def _ev(self, level: str, msg: str, detail: str = "") -> None:
@@ -207,8 +209,9 @@ class TelegramManager:
                     await self._ev("info", "Telegram: переподключено")
                     try:
                         await c.catch_up()
+                        await self._replay_recent(c)
                     except Exception as e:
-                        log.info("catch_up: %s", e)
+                        log.info("catch_up/replay: %s", e)
                 await asyncio.wait_for(c.get_me(), 20)
                 fails = 0
             except DEAD_SESSION as e:
@@ -247,14 +250,13 @@ class TelegramManager:
             await self.invalidate(e)
             raise RuntimeError(DEAD_MSG)
 
-    async def _handler(self, event) -> None:
+    async def _deliver_messages(self, messages: list, chat_id) -> None:
         from tg_media import deliver, has_media
-        if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels) or not self.on_message:
+        if not messages or not self.on_message:
             return
-        message = event.message
-        message_text = getattr(event, "raw_text", None) or getattr(message, "raw_text", None) or getattr(message, "message", None)
-        if not message_text and not has_media(message):
-            # Diagnose "invisible" posts (tables/rich content): log what arrived, before any filtering.
+        message = messages[0]
+        message_text = getattr(message, "raw_text", None) or getattr(message, "message", None)
+        if not message_text and not any(has_media(m) for m in messages):
             markup = bool(getattr(message, "reply_markup", None))
             media = getattr(message, "media", None)
             preview = bool(getattr(media, "webpage", None))
@@ -262,24 +264,45 @@ class TelegramManager:
                            f"id={message.id} buttons={markup} preview={preview}")
             return
         group = getattr(message, "grouped_id", None)
-        album_key = (event.chat_id, group)
+        album_key = (chat_id, group)
         if group and album_key in self._albums:
-            self._albums[album_key].append(message)
+            self._albums[album_key].extend(messages)
             return
         if group:
-            self._albums[album_key] = [message]
-        lock = self._message_locks.setdefault(event.chat_id, asyncio.Lock())
+            self._albums[album_key] = list(messages)
+        lock = self._message_locks.setdefault(chat_id, asyncio.Lock())
         async with lock:
             try:
                 if group:
                     await asyncio.sleep(0.8)
                     messages = self._albums.pop(album_key)
-                else:
-                    messages = [message]
-                await deliver(self, messages, event.chat_id)
+                await deliver(self, messages, chat_id)
             except Exception as e:
                 log.warning("Telegram image/message delivery failed: %s", type(e).__name__)
                 await self._ev("error", "Не удалось обработать сообщение Telegram", type(e).__name__)
+
+    async def replay_recent(self) -> None:
+        if self.client:
+            await self._replay_recent(self.client)
+
+    async def _replay_recent(self, c) -> None:
+        if not self.channels or not self.on_message:
+            return
+        for chat_id in list(self.channels):
+            try:
+                async for message in c.iter_messages(chat_id, limit=HISTORY_REPLAY_LIMIT):
+                    if getattr(message, "raw_text", None) or getattr(message, "message", None) or getattr(message, "media", None):
+                        await self._deliver_messages([message], chat_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Telegram history replay failed for %s: %s", chat_id, type(e).__name__)
+                await self._ev("warn", "Не удалось дочитать последние сообщения канала", f"канал={chat_id} ошибка={type(e).__name__}")
+
+    async def _handler(self, event) -> None:
+        if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels):
+            return
+        await self._deliver_messages([event.message], event.chat_id)
 
     async def dialogs(self) -> list:
         out = []
