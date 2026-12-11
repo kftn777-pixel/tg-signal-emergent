@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Brain, Trash2, History as HistoryIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Brain, History as HistoryIcon, RefreshCw, Save, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { api, call } from "@/lib/api";
 import { tr } from "@/lib/i18n";
@@ -31,6 +32,16 @@ function Rules({ r }) {
 
 function History({ d, reload }) {
   const h = d.history;
+  const [refresh, setRefresh] = useState(d.hist_refresh_sec ?? 3600);
+  const [busy, setBusy] = useState(false);
+  const recommendation = d.refresh_recommendation || { seconds: 3600, label: "1 час", reason: "Недостаточно истории — пока безопаснее проверять каждый час" };
+  const refreshEnabled = d.hist_refresh_enabled !== false && Number(d.hist_refresh_sec ?? 3600) > 0;
+  useEffect(() => setRefresh(d.hist_refresh_sec ?? recommendation.seconds), [d.hist_refresh_sec, recommendation.seconds]);
+  const putRefresh = async (patch) => {
+    setBusy(true);
+    try { if (await call(() => api.put(`/own/signals/${d.id}`, patch), "Настройки сохранены")) await reload(); }
+    finally { setBusy(false); }
+  };
   const run = async () => { if (await call(() => api.post(`/own/signals/${d.id}/history`), "Проверка на истории запущена — займёт 5–15 минут")) setTimeout(reload, 1500); };
   return (
     <div data-testid="own-history" className="border border-zinc-800 p-2 flex flex-col gap-1 text-[11px]">
@@ -42,6 +53,24 @@ function History({ d, reload }) {
         {h?.running ? `идёт с ${(h.started || "").slice(11, 16)} UTC — свечи Pocket Option грузятся по одной паре`
           : h?.at ? (h.error ? `ошибка: ${h.error}` : `${h.at.slice(5, 16).replace("T", " ")} UTC · ${h.pairs} пар·ТФ · ${h.n} входов · WR ${h.wr ?? "—"}% · ${Math.round((h.secs || 0) / 60)} мин`)
             : "ещё не проводилась"}
+      </div>
+      <div data-testid="own-refresh-settings" className="border-t border-zinc-800 pt-2 mt-1 space-y-2">
+        <label className="flex items-center justify-between gap-2 text-xs">
+          <span>Автоматически обновлять список лучших пар</span>
+          <Switch data-testid="own-refresh-toggle" checked={refreshEnabled} disabled={busy} onCheckedChange={(value) => putRefresh({ hist_refresh_enabled: value, ...(value && !Number(d.hist_refresh_sec) ? { hist_refresh_sec: recommendation.seconds } : {}) })} className="data-[state=checked]:bg-amber-500" />
+        </label>
+        <div className="flex items-end gap-2">
+          <label className={`text-xs min-w-0 flex-1 ${Number(refresh) === Number(recommendation.seconds) ? "text-amber-300" : "text-zinc-300"}`}>Интервал обновления, сек (0 — выключено)
+            <Input data-testid="own-refresh-input" type="number" min="0" max="86400" step="1" value={refresh} onChange={(e) => setRefresh(e.target.value)} className={`${inputCls} ${Number(refresh) === Number(recommendation.seconds) ? "border-amber-400/70 bg-amber-400/10 text-amber-200" : ""}`} />
+          </label>
+          <Button data-testid="own-refresh-save" title="Сохранить интервал обновления" disabled={busy || refresh === "" || !Number.isInteger(Number(refresh)) || Number(refresh) < 0 || Number(refresh) > 86400} onClick={() => putRefresh({ hist_refresh_sec: Number(refresh), hist_refresh_enabled: Number(refresh) > 0 })} className={btnGhost}><Save size={14} /></Button>
+        </div>
+        <div data-testid="own-refresh-recommendation" className="border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] text-amber-200">
+          <div className="flex items-start gap-1"><RefreshCw size={11} className="mt-0.5 shrink-0" />ИИ рекомендует обновлять каждые {recommendation.label} для максимальной прибыли по истории.</div>
+          <div className="text-zinc-400 mt-1">{recommendation.reason}</div>
+          {Number(refresh) !== Number(recommendation.seconds) && <Button data-testid="own-refresh-apply-recommendation" onClick={() => { setRefresh(recommendation.seconds); putRefresh({ hist_refresh_sec: recommendation.seconds, hist_refresh_enabled: true }); }} disabled={busy} className={`${btnGhost} h-7 mt-2`}>Применить рекомендацию ИИ</Button>}
+        </div>
+        <p data-testid="own-refresh-note" className="text-[11px] text-zinc-400">{refreshEnabled ? `Автообновление включено: каждые ${d.hist_refresh_sec || recommendation.seconds} сек.` : "Автообновление выключено."} Сигналы продолжают отправляться по прежнему списку во время обновления.</p>
       </div>
     </div>
   );
