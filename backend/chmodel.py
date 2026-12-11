@@ -21,13 +21,15 @@ def _uid(u: dict) -> str:
 
 async def memory(uid: str, cid, d=None) -> dict | None:
     m = await (db if d is None else d).ch_memory.find_one({"user_id": uid, "channel_id": str(cid)}, {"_id": 0})
-    return m if m and (m.get("style") or m.get("examples")) else None
+    return m if m and (m.get("style") or m.get("examples") or m.get("rules")) else None
 
 
 def prompt_addon(m: dict | None) -> str:
     if not m:
         return ""
     out = []
+    if m.get("rules"):
+        out.append(f"ПРАВИЛА ЭТОГО КАНАЛА ОТ ПОЛЬЗОВАТЕЛЯ (главный приоритет, исполняй буквально):\n{m['rules']}")
     if m.get("style"):
         out.append(f"ОСОБЕННОСТИ ЭТОГО КАНАЛА (выучено):\n{m['style']}")
     ex = (m.get("examples") or [])[-MAX_EX:]
@@ -63,7 +65,7 @@ def _num(cid: str):
 @router.get("/{cid}")
 async def get_model(cid: str, u: dict = Depends(get_current_user)):
     m = await db.ch_memory.find_one({"user_id": _uid(u), "channel_id": cid}, {"_id": 0}) or {}
-    return {"style": m.get("style", ""), "examples": m.get("examples", []), "learned_at": m.get("learned_at"), "messages": await _messages(_uid(u), cid, 40)}
+    return {"style": m.get("style", ""), "examples": m.get("examples", []), "rules": m.get("rules", ""), "learned_at": m.get("learned_at"), "messages": await _messages(_uid(u), cid, 40)}
 
 
 @router.post("/{cid}/learn")
@@ -118,6 +120,16 @@ async def unfix(cid: str, eid: str, u: dict = Depends(get_current_user)):
     await db.ch_memory.update_one({"user_id": _uid(u), "channel_id": cid}, {"$pull": {"examples": {"id": eid}}})
     if e:
         await db.signals.update_one({"id": e["signal_id"]}, {"$unset": {"fix": ""}})
+    return {"ok": True}
+
+
+class RulesIn(BaseModel):
+    rules: str = Field("", max_length=2000)
+
+
+@router.put("/{cid}/rules")
+async def set_rules(cid: str, body: RulesIn, u: dict = Depends(get_current_user)):
+    await db.ch_memory.update_one({"user_id": _uid(u), "channel_id": cid}, {"$set": {"rules": body.rules.strip()}}, upsert=True)
     return {"ok": True}
 
 

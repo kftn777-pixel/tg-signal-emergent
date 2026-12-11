@@ -43,6 +43,18 @@ function Msg({ m, cid, reload }) {
   );
 }
 
+function Rules({ cid, d, reload }) {
+  const [v, setV] = useState(d.rules || "");
+  const save = async () => { if (await call(() => api.put(`/chmodel/${cid}/rules`, { rules: v }), "Правила канала сохранены — бот слушается их")) reload(); };
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="label-x">Правила канала (главное — бот слушается их в первую очередь)</div>
+      <Textarea data-testid="chm-rules" value={v} onChange={(e) => setV(e.target.value)} rows={5} className="rounded-sm bg-zinc-900 border-zinc-800 text-[11px] w-full break-words" placeholder="Простыми словами, например:&#10;— сигнал — это только карточка с парой и временем, остальное игнорируй&#10;— «зайдёт/не зайдёт» — вход на следующей свече в указанных направлениях&#10;— слово «перекрытие» здесь означает повтор ставки x2" />
+      <Button data-testid="chm-rules-save" disabled={v === (d.rules || "")} onClick={save} className={`${btnGhost} h-7 self-end`}>Сохранить правила</Button>
+    </div>
+  );
+}
+
 function Style({ cid, d, reload }) {
   const [v, setV] = useState(d.style || "");
   const save = async () => { if (await call(() => api.put(`/chmodel/${cid}/style`, { style: v }), "Памятка сохранена")) reload(); };
@@ -124,8 +136,9 @@ export function ChannelAI({ c }) {
           <DialogHeader><DialogTitle>ИИ-модель канала · {c.title}</DialogTitle></DialogHeader>
           {d && (
             <div className="flex flex-col gap-3 text-xs min-w-0">
-              <p className="text-[11px] text-zinc-400">У канала своя память ИИ: памятка о стиле + ваши исправления. Она сразу применяется к новым сообщениям этого канала. Отметьте ✗ там, где ИИ ошибся, и напишите, как правильно.{d.learned_at ? ` Изучен: ${d.learned_at.slice(0, 16).replace("T", " ")}.` : ""}</p>
+              <p className="text-[11px] text-zinc-400">У канала своя память ИИ: правила канала + памятка о стиле + ваши исправления. Правила вы пишете сами простыми словами — бот исполняет их буквально. Отметьте ✗ там, где ИИ ошибся, и напишите, как правильно.{d.learned_at ? ` Изучен: ${d.learned_at.slice(0, 16).replace("T", " ")}.` : ""}</p>
               <Button data-testid="chm-learn-btn" disabled={busy} onClick={learn} className={`${btnPrimary} h-auto min-h-8 whitespace-normal`}>{busy ? "ИИ изучает канал..." : "Распознать и запомнить (изучить стиль + перераспознать последние 30)"}</Button>
+              <Rules key={`r-${d.rules}`} cid={cid} d={d} reload={load} />
               <Style key={d.style} cid={cid} d={d} reload={load} />
               <Fixes cid={cid} d={d} reload={load} />
               <div className="label-x">Последние сообщения ({d.messages.length})</div>
