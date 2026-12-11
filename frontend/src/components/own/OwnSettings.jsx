@@ -9,7 +9,8 @@ import { tr } from "@/lib/i18n";
 import { btnGhost, btnPrimary, btnDanger } from "@/components/kit";
 import { OwnScanControls } from "./OwnScanControls";
 
-const TFS = [60, 300, 900];
+const TFS = [5, 10, 15, 30, 60, 300, 900];
+const tfLabel = (t) => t < 60 ? `S${t}` : `M${t / 60}`;
 
 function Rules({ r }) {
   if (!r) return <div data-testid="own-rules-empty" className="text-xs text-zinc-500">Правила ещё не составлены.</div>;
@@ -18,7 +19,7 @@ function Rules({ r }) {
       <div className="flex flex-wrap gap-x-3 font-mono">
         <span className={r.direction === "call" ? "text-[#00E676]" : "text-[#FF3B30]"}>{r.direction === "call" ? "▲ ВВЕРХ" : "▼ ВНИЗ"}</span>
         <span className="text-zinc-300" data-testid="own-rules-expiry">экспирация: {r.expiry_mode === "stoch_halfwave" ? `по полуволне Stochastic ${(r.stoch || [14, 3, 3]).join(" ")} (считается на паре)` : `${r.expiry_candles} св.`}</span>
-        <span data-testid="own-rules-timeframe" className="text-zinc-300">ТФ стратегии: {r.timeframe ? `M${r.timeframe / 60}` : "M1"}</span>
+        <span data-testid="own-rules-timeframe" className="text-zinc-300">ТФ стратегии: {r.timeframe ? tfLabel(r.timeframe) : "M1"}</span>
         {r.indicators?.length > 0 && <span className="text-sky-400">индикаторы: {r.indicators.join(", ")}</span>}
       </div>
       <div className="text-zinc-300">{r.summary}</div>
@@ -66,7 +67,7 @@ export default function OwnSettings({ d, reload, onDeleted }) {
       <div className="flex flex-col gap-1">
         <label htmlFor="own-strategy-description" className="label-x">Техническое задание стратегии</label>
         <Textarea id="own-strategy-description" data-testid="own-desc" maxLength={20000} value={desc} onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== d.description && put({ description: desc }, "Текст стратегии сохранён")} rows={8}
-          className="rounded-sm bg-zinc-950 border-zinc-800 text-xs" placeholder="Таймфрейм, индикаторы и их параметры, точные условия входа, направление, экспирация и исключения. Например: M5, RSI(14) < 30, нижняя тень последней закрытой свечи > 50% размаха. Вверх на 1 свечу. Картинки необязательны." />
+          className="rounded-sm bg-zinc-950 border-zinc-800 text-xs" placeholder="Таймфрейм, индикаторы и их параметры, точные условия входа, направление, экспирация и исключения. Например: M5 или S30, RSI(14) < 30, нижняя тень последней закрытой свечи > 50% размаха. Вверх на 1 свечу. Картинки необязательны." />
         <span data-testid="own-description-length" className="text-[10px] text-zinc-500">{desc.length} / 20 000</span>
       </div>
       <Button data-testid="own-train-btn" disabled={busy || (!d.images.length && desc.trim().length < 20)} onClick={train} className={`${btnPrimary} h-auto min-h-9 whitespace-normal`}><Brain size={12} className="mr-1 shrink-0" />{busy ? "ИИ составляет правила…" : d.rules ? "Пересоставить правила" : "Составить правила стратегии"}</Button>
@@ -76,7 +77,7 @@ export default function OwnSettings({ d, reload, onDeleted }) {
       <label className="flex items-center gap-2 text-xs"><Switch data-testid="own-real" checked={!!d.real} onCheckedChange={(v) => put({ real: v }, v ? "Лучшие пары будут торговать в Pocket Option" : "Только виртуально")} className="scale-75 data-[state=checked]:bg-[#00E676] data-[state=unchecked]:bg-zinc-700" />Ставить в Pocket Option по «лучшим» парам (новые и средние — только внутренний демо-счёт)</label>
       <div className="flex items-center gap-3 text-xs">
         <span className="text-zinc-400">Таймфреймы:</span>
-        {TFS.map((t) => <label key={t} className="flex items-center gap-1"><Checkbox data-testid={`own-tf-${t}`} checked={tfs.includes(t)} onCheckedChange={() => toggleTf(t)} className="rounded-none h-3.5 w-3.5" />M{t / 60}</label>)}
+        {TFS.map((t) => <label key={t} className="flex items-center gap-1"><Checkbox data-testid={`own-tf-${t}`} checked={tfs.includes(t)} onCheckedChange={() => toggleTf(t)} className="rounded-none h-3.5 w-3.5" />{tfLabel(t)}</label>)}
       </div>
       <Button data-testid="own-delete" onClick={del} className={btnDanger}><Trash2 size={12} className="mr-1" />Удалить сигнал</Button>
       <p className="text-[10px] text-zinc-500">Каждое срабатывание приходит в Telegram («Избранное») с картинкой свечей, играет на внутреннем демо-счёте и попадает в статистику и графики терминала как отдельный канал «Свой: {d.name}».</p>

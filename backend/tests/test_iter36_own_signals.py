@@ -67,7 +67,7 @@ def test_list_contains_created(s, sig):
     d = next(x for x in r.json() if x["id"] == sig["id"])
     assert d["name"] == "TEST_iter36 молот" and d["images"] == [] and d["rules"] is None
     assert d["stage_tfs"] == [60] and d["expand_n"] == 20 and d["combos"] == {}
-    assert d["timeframes"] == [60, 300, 900]
+    assert d["timeframes"] == [5, 10, 15, 30, 60, 300, 900]
 
 
 def test_validation(s):
@@ -87,7 +87,7 @@ def test_update_desc_tfs_real(s, sig):
     d = next(x for x in s.get(f"{API}/own/signals").json() if x["id"] == sig["id"])
     assert d["description"] == "TEST после 3 красных молот" and d["real"] is True and d["timeframes"] == [300]
     r = s.put(f"{API}/own/signals/{sig['id']}", json={"timeframes": [], "real": False})
-    assert r.json()["timeframes"] == [60, 300, 900]
+    assert r.json()["timeframes"] == [5, 10, 15, 30, 60, 300, 900]
 
 
 def test_own_channel_synced(s, sig):
@@ -136,7 +136,7 @@ def test_train_then_activate(s, sig):
     d = r.json()
     rl = d["rules"]
     assert rl["direction"] in ("call", "put") and 1 <= rl["expiry_candles"] <= 5
-    assert rl["timeframe"] in (60, 300, 900, None)
+    assert rl["timeframe"] in (5, 10, 15, 30, 60, 300, 900, None)
     assert 1 <= len(rl["conditions"]) <= 6 and len(d["rules_text"]) == len(rl["conditions"])
     print("RULES", rl, d["rules_text"])
     a = s.put(f"{API}/own/signals/{sig['id']}", json={"active": True})

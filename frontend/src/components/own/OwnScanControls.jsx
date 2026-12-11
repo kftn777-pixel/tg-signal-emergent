@@ -10,10 +10,10 @@ const STATES = { checking: "Проверяем сетапы…", waiting_connect
 
 export const OwnScanControls = ({ d, reload }) => {
   const [section, setSection] = useState("");
-  const [interval, setIntervalValue] = useState((d.check_interval_sec || 60) / 60);
+  const [interval, setIntervalValue] = useState(d.check_interval_sec ?? 60);
   const [wr, setWr] = useState(d.min_wr ?? 55);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setIntervalValue((d.check_interval_sec || 60) / 60); setWr(d.min_wr ?? 55); }, [d.check_interval_sec, d.min_wr]);
+  useEffect(() => { setIntervalValue(d.check_interval_sec ?? 60); setWr(d.min_wr ?? 55); }, [d.check_interval_sec, d.min_wr]);
   const put = async (patch) => {
     setBusy(true);
     try { if (await call(() => api.put(`/own/signals/${d.id}`, patch), "Настройки сохранены")) await reload(); }
@@ -25,11 +25,11 @@ export const OwnScanControls = ({ d, reload }) => {
       <Radio size={14} className="mr-2 shrink-0" />{d.active ? "Отправлять сигналы 24/7 · ВКЛ" : "Отправлять сигналы 24/7"}
     </Button>
     <Button data-testid="own-interval-button" aria-expanded={section === "interval"} onClick={() => setSection(section === "interval" ? "" : "interval")} className={`${btnGhost} w-full justify-start h-auto min-h-9 whitespace-normal`}>
-      <Clock3 size={14} className="mr-2 shrink-0" />Интервал проверки сетапов · {(d.check_interval_sec || 60) / 60} мин
+      <Clock3 size={14} className="mr-2 shrink-0" />Интервал проверки сетапов · {d.check_interval_sec === 0 ? "постоянно" : `${d.check_interval_sec ?? 60} сек`}
     </Button>
     {section === "interval" && <div className="flex items-end gap-2" data-testid="own-interval-settings">
-      <label className="text-xs min-w-0 flex-1">Минуты (1–60)<Input data-testid="own-interval-input" type="number" min="1" max="60" step="1" value={interval} onChange={e => setIntervalValue(e.target.value)} className={inputCls} /></label>
-      <Button data-testid="own-interval-save" title="Сохранить интервал" disabled={busy || !Number.isInteger(Number(interval)) || Number(interval) < 1 || Number(interval) > 60} onClick={() => put({ check_interval_sec: Number(interval) * 60 })} className={btnGhost}><Save size={14} /></Button>
+      <label className="text-xs min-w-0 flex-1">Секунды (0–3600; 0 — постоянно)<Input data-testid="own-interval-input" type="number" min="0" max="3600" step="1" value={interval} onChange={e => setIntervalValue(e.target.value)} className={inputCls} /></label>
+      <Button data-testid="own-interval-save" title="Сохранить интервал" disabled={busy || interval === "" || !Number.isInteger(Number(interval)) || Number(interval) < 0 || Number(interval) > 3600} onClick={() => put({ check_interval_sec: Number(interval) })} className={btnGhost}><Save size={14} /></Button>
     </div>}
     <Button data-testid="own-wr-button" aria-expanded={section === "wr"} onClick={() => setSection(section === "wr" ? "" : "wr")} className={`${btnGhost} w-full justify-start h-auto min-h-9 whitespace-normal`}>
       <Filter size={14} className="mr-2 shrink-0" />WR по истории {d.wr_filter !== false ? `> ${d.min_wr ?? 55}%` : "· фильтр выключен"}
@@ -45,7 +45,7 @@ export const OwnScanControls = ({ d, reload }) => {
     <div data-testid="own-scan-status" className="text-[11px] font-mono text-zinc-400 break-words" aria-live="polite">
       {!d.active ? "Мониторинг выключен" : STATES[d.scan?.state] || "Ожидание проверки"}
       {d.active && d.last_checked_at && <div data-testid="own-last-check">Последняя проверка: {fmtTime(d.last_checked_at)}</div>}
-      {d.active && d.next_check_at && <div data-testid="own-next-check">Следующая: {fmtTime(d.next_check_at)}</div>}
+      {d.active && d.check_interval_sec === 0 ? <div data-testid="own-next-check">Проверка сетапа: постоянно</div> : d.active && d.next_check_at && <div data-testid="own-next-check">Следующая: {fmtTime(d.next_check_at)}</div>}
       {d.active && d.scan?.note && <p data-testid="own-scan-note">{d.scan.note}</p>}
       {d.scan?.checked !== undefined && <p data-testid="own-scan-counts">Проверено: {d.scan.checked} · совпало: {d.scan.matches} · отправлено: {d.scan.sent}</p>}
     </div>

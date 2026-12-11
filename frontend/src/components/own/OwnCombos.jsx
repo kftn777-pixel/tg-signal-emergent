@@ -5,7 +5,7 @@ const ST = {
   explore: ["проверка (вирт.)", "text-zinc-400 border-zinc-700"],
 };
 const ORD = { winner: 0, explore: 1, loser_hist: 2, loser: 3 };
-const tfL = (s) => `M${Number(s) / 60}`;
+const tfL = (s) => Number(s) < 60 ? `S${Number(s)}` : `M${Number(s) / 60}`;
 
 export default function OwnCombos({ d }) {
   const rows = Object.entries(d.combos || {}).map(([k, o]) => ({ k, a: k.split("|")[0], tf: k.split("|")[1], ...o }))
@@ -13,7 +13,7 @@ export default function OwnCombos({ d }) {
   return (
     <div className="flex flex-col gap-2">
       <div data-testid="own-stage" className="text-[11px] text-zinc-400">
-        Таймфреймы: {(d.timeframes || [60, 300, 900]).map(tfL).join(", ")} · Проверка каждые {(d.check_interval_sec || 60) / 60} мин.
+        Таймфреймы: {(d.timeframes || [5, 10, 15, 30, 60, 300, 900]).map(tfL).join(", ")} · Проверка: {d.check_interval_sec === 0 ? "постоянно" : `${d.check_interval_sec ?? 60} сек` }.
         {d.wr_filter !== false ? ` Отбор по истории: WR > ${d.min_wr ?? 55}%, от 5 входов на пару и ТФ.` : " Фильтр истории выключен. Допуск к PO — по результатам внутренней торговли."}
       </div>
       <div data-testid="own-combos" className="border border-zinc-800 max-h-72 overflow-y-auto scroll-thin">

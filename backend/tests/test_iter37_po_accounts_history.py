@@ -124,7 +124,7 @@ def test_second_wave_history_view(s):
     h = d.get("history") or {}
     print({k: v for k, v in h.items() if k != "combos"})
     assert h.get("combos") and h.get("pairs") and h.get("n") is not None
-    assert d["stage_tfs"] == (d.get("timeframes") or [60, 300, 900])
+    assert d["stage_tfs"] == (d.get("timeframes") or [5, 10, 15, 30, 60, 300, 900])
     assert any(o.get("hist") for o in d["combos"].values())
     for o in d["combos"].values():
         hh = o.get("hist") or {}

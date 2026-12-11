@@ -77,12 +77,12 @@ def test_04_blank_and_unsupported(ctx):
 
 def test_05_settings_validation_persistence(ctx):
     sid=ctx['ids'][0]
-    for patch in ({'min_wr':0,'check_interval_sec':60},{'min_wr':100,'check_interval_sec':3600},{'min_wr':60,'check_interval_sec':120}):
+    for patch in ({'min_wr':0,'check_interval_sec':0},{'min_wr':100,'check_interval_sec':3600},{'min_wr':60,'check_interval_sec':5}):
         r=ctx['a'].put(BASE+f'/api/own/signals/{sid}',json=patch,timeout=60)
         assert r.status_code==200,r.text
         saved=next(x for x in ctx['a'].get(BASE+'/api/own/signals',timeout=60).json() if x['id']==sid)
         assert all(saved[k]==v for k,v in patch.items())
-    for patch in ({'min_wr':-1},{'min_wr':101},{'check_interval_sec':59},{'check_interval_sec':61},{'check_interval_sec':3660}):
+    for patch in ({'min_wr':-1},{'min_wr':101},{'check_interval_sec':-1},{'check_interval_sec':3601}):
         r=ctx['a'].put(BASE+f'/api/own/signals/{sid}',json=patch,timeout=60)
         assert r.status_code==422 and r.json()['detail']
     ctx['a'].put(BASE+f'/api/own/signals/{sid}',json={'min_wr':55,'check_interval_sec':60},timeout=60).raise_for_status()

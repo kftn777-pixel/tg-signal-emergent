@@ -95,7 +95,7 @@ async def scan_user(uid, sigs):
             try:
                 data[tf] = await ownsig._candles(po, assets, tf, 80)
             except Exception as e:
-                errors.append(f"M{tf // 60}: {type(e).__name__}")
+                errors.append(f"{ownsig.tf_label(tf)}: {type(e).__name__}")
                 log.warning("own candles tf=%s: %s", tf, e)
         for original in due:
             d = await db.own_signals.find_one({"user_id": uid, "id": original["id"]}, {"_id": 0})
@@ -115,8 +115,8 @@ async def scan_user(uid, sigs):
             tf_errors = []
             for tf in d.get("timeframes") or ownsig.TFS:
                 tf_data = data.get(tf, {})
-                if not tf_data and f"M{tf // 60}: TimeoutError" in errors or f"M{tf // 60}: " in " ".join(errors):
-                    tf_errors.append(f"M{tf // 60}")
+                if not tf_data and any(error.startswith(f"{ownsig.tf_label(tf)}:") for error in errors):
+                    tf_errors.append(ownsig.tf_label(tf))
                 for asset, candles in tf_data.items():
                     checked += 1
                     if time.gmtime().tm_hour in (d["rules"].get("skip_hours_utc") or []):

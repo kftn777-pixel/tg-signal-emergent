@@ -102,7 +102,7 @@ def test_05_text_creation_config_persistence(ctx):
     saved=next(x for x in ctx['a'].get(BASE+'/api/own/signals',timeout=30).json() if x['id']==sid)
     assert saved['description']==d['description'] and saved['images']==[] and saved['active'] is False
     assert all(saved[k]==v for k,v in patch.items())
-    for patch in ({'check_interval_sec':61},{'min_wr':101}):
+    for patch in ({'check_interval_sec':3601},{'min_wr':101}):
         r=ctx['a'].put(BASE+'/api/own/signals/'+sid,json=patch,timeout=30)
         assert r.status_code==422 and r.json()['detail']
 

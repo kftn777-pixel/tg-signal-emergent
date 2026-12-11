@@ -24,7 +24,11 @@ from db import db, get_settings, iso, update_settings
 
 log = logging.getLogger("ownsig")
 router = APIRouter(prefix="/api/own")
-TFS = [60, 300, 900]
+TFS = [5, 10, 15, 30, 60, 300, 900]
+
+
+def tf_label(tf: int) -> str:
+    return f"S{tf}" if tf < 60 else f"M{tf // 60}"
 MIN_N, WIN_WR, LOSE_WR = 8, 55.0, 48.0
 HIST_MIN = 5
 MAX_ASSETS = 20
@@ -36,9 +40,9 @@ RULE_SYS = """Ты — аналитик графиков бинарных опц
 Не отклоняй стратегию из-за таймфрейма, экспирации, выплаты, OTC-пары или направления: это настройки исполнения, а не запрет Pocket Option. Если часть требования нельзя проверить по доступным свечам, всё равно верни исполнимые условия для проверяемой части и добавь пояснение в массив warnings. Не возвращай поле unsupported.
 Если есть картинки, найди общее для них; подробное ТЗ имеет приоритет.
 Верни ТОЛЬКО JSON:
-{"direction":"call"|"put","expiry_candles":1..5,"expiry_mode":"fixed"|"stoch_halfwave","stoch":[14,3,3],"timeframe_sec":60|300|900|null,"indicators_seen":["RSI 14", ...],"summary":"1-2 предложения по-русски","warnings":["..."],"conditions":[...]}
+{"direction":"call"|"put","expiry_candles":1..5,"expiry_mode":"fixed"|"stoch_halfwave","stoch":[14,3,3],"timeframe_sec":5|10|15|30|60|300|900|null,"indicators_seen":["RSI 14", ...],"summary":"1-2 предложения по-русски","warnings":["..."],"conditions":[...]}
 expiry_mode="stoch_halfwave" — если трейдер просит время экспирации по длине волны стохастика: бот сам считает среднюю длину полуволны %K (от зоны 80 до зоны 20) на текущей паре; stoch — параметры стохастика.
-timeframe_sec — таймфрейм свечей на скриншотах (M1=60, M5=300, M15=900), если виден подпись/шкала; иначе null.
+timeframe_sec — таймфрейм свечей на скриншотах (S5=5, S10=10, S15=15, S30=30, M1=60, M5=300, M15=900), если виден подпись/шкала; иначе null.
 indicators_seen — какие индикаторы видны на картинках (с периодами, если видны); используй их в условиях.
 Доступные условия (2-6 штук, все должны выполняться; i=-1 последняя закрытая свеча, -2 предпоследняя):
 {"t":"colors","seq":["red","red","green"]}  — цвета последних свечей по порядку от старой к новой; ПОСЛЕДНИЙ элемент = последняя закрытая свеча (i=-1). Если сигнальная свеча (молот, доджи) идёт после серии — включи её в конец seq (например "any" или "doji")
@@ -156,7 +160,7 @@ class SigUpd(BaseModel):
     real: Optional[bool] = None
     timeframes: Optional[List[int]] = None
     rules: Optional[dict] = None
-    check_interval_sec: Optional[int] = Field(None, ge=60, le=3600, multiple_of=60)
+    check_interval_sec: Optional[int] = Field(None, ge=0, le=3600)
     wr_filter: Optional[bool] = None
     min_wr: Optional[float] = Field(None, ge=0, le=100)
 
@@ -370,7 +374,7 @@ async def _candles(po, assets: list, tf: int, count: int, budget: float = 150) -
         except (TimeoutError, asyncio.TimeoutError) as e:
             log.info("own candles tf=%s %s: %s", tf, part, e)
     if not data:
-        raise TimeoutError(f"нет свечей M{tf // 60} ни по одной паре")
+        raise TimeoutError(f"нет свечей {tf_label(tf)} ни по одной паре")
     for a, rows in list(data.items())[:1]:
         log.info("own candles %s: %s ... %s", a, rows[:1], rows[-1:])
     stamp = time.time()
@@ -489,9 +493,10 @@ async def nightly(sigs_by_user: dict) -> None:
                 asyncio.create_task(run_history(uid, d["id"]))
 
 
-def _text(asset: str, direction: str, minutes: int) -> str:
+def _text(asset: str, direction: str, expiry_seconds: int) -> str:
     base = asset.replace("_otc", "")
-    return f"{base[:3]}/{base[3:6]}{' OTC' if asset.endswith('_otc') else ''} {'вверх' if direction == 'call' else 'вниз'} M{minutes}"
+    expiry = f"S{expiry_seconds}" if expiry_seconds < 60 else f"M{expiry_seconds // 60}"
+    return f"{base[:3]}/{base[3:6]}{' OTC' if asset.endswith('_otc') else ''} {'вверх' if direction == 'call' else 'вниз'} {expiry}"
 
 
 def candle_png(title: str, c: list) -> bytes:
@@ -524,16 +529,16 @@ async def fire(uid: str, d: dict, asset: str, tf: int, c: list, status: str) -> 
     import watch
     r = d["rules"]
     exp = cr.expiry_for(c, r)
-    minutes = max(1, tf * exp // 60)
-    text = _text(asset, r["direction"], minutes)
+    expiry_seconds = max(1, tf * exp)
+    text = _text(asset, r["direction"], expiry_seconds)
     combo = f"{asset}|{tf}"
     virt = status != "winner"
     await db.own_signals.update_one({"user_id": uid, "id": d["id"]}, {"$push": {"fires": {"$each": [{"at": iso(), "combo": combo, "text": text, "status": status, "exp": exp}], "$slice": -30}}})
     await engine.process_signal(uid, text, _cid(d["id"]), extra={"own_combo": combo, "own_virtual_only": virt,
         "own_history_wr": ((d.get("history") or {}).get("combos") or {}).get(combo, {}).get("wr")})
-    cap = f"🎯 Свой сигнал «{d['name']}»: {text} · ТФ {tf // 60}м · {'только виртуально (проверка пары)' if virt else 'пара в плюсе — торгуем'}"
+    cap = f"Свой сигнал «{d['name']}»: {text} · ТФ {tf_label(tf)} · {'только виртуально (проверка пары)' if virt else 'пара в плюсе — торгуем'}"
     try:
-        png = await asyncio.to_thread(candle_png, f"{d['name']} · {asset} · {tf // 60}м", c[-50:])
+        png = await asyncio.to_thread(candle_png, f"{d['name']} · {asset} · {tf_label(tf)}", c[-50:])
         await watch.send_photo(uid, png, cap)
     except Exception as e:
         log.warning("own photo: %s", e)
@@ -568,7 +573,7 @@ async def _migrate_defaults() -> None:
 async def scan_loop() -> None:
     await _migrate_defaults()
     while True:
-        await asyncio.sleep(60 - time.time() % 60 + 3)
+        await asyncio.sleep(1)
         try:
             by, trained = {}, {}
             for d in await db.own_signals.find({"rules": {"$ne": None}}, {"_id": 0}).to_list(500):
