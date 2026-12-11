@@ -206,8 +206,15 @@ async def upload(sid: str, files: List[UploadFile] = File(...), u: dict = Depend
         batch.append((f, ext, data))
     added = []
     for f, ext, data in batch:
-        res = await asyncio.to_thread(storage.put_object, f"{storage.APP}/own/{_uid(u)}/{uuid.uuid4()}.{ext}", data, MIME[ext])
-        added.append({"id": str(uuid.uuid4())[:8], "path": res["path"], "ct": MIME[ext], "name": f.filename, "note": ""})
+        oid = str(uuid.uuid4())[:8]
+        try:
+            res = await asyncio.to_thread(storage.put_object, f"{storage.APP}/own/{_uid(u)}/{uuid.uuid4()}.{ext}", data, MIME[ext])
+            rec = {"id": oid, "path": res["path"], "ct": MIME[ext], "name": f.filename, "note": ""}
+        except Exception as e:
+            log.warning("own upload %s: external storage failed (%s), storing in DB", sid, type(e).__name__)
+            await db.own_images.insert_one({"_id": f"{sid}:{oid}", "user_id": _uid(u), "data": data, "ct": MIME[ext]})
+            rec = {"id": oid, "ct": MIME[ext], "name": f.filename, "note": ""}
+        added.append(rec)
     await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$push": {"images": {"$each": added}}})
     return {"added": added}
 
@@ -225,7 +232,11 @@ async def note_image(sid: str, iid: str, body: NoteIn, u: dict = Depends(get_cur
 
 @router.delete("/signals/{sid}/images/{iid}")
 async def del_image(sid: str, iid: str, u: dict = Depends(get_current_user)):
-    await _mine(_uid(u), sid)
+    d = await _mine(_uid(u), sid)
+    im = next((x for x in d["images"] if x["id"] == iid), None)
+    if im and im.get("path"):
+        asyncio.create_task(asyncio.to_thread(storage.delete_object, im["path"]))
+    await db.own_images.delete_one({"_id": f"{sid}:{iid}"})
     await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$pull": {"images": {"id": iid}}})
     return {"ok": True}
 
@@ -267,8 +278,19 @@ async def image(sid: str, iid: str, u: dict = Depends(get_current_user)):
     im = next((x for x in d["images"] if x["id"] == iid), None)
     if not im:
         raise HTTPException(404, "Картинка не найдена")
-    data, _ = await asyncio.to_thread(storage.get_object, im["path"])
-    return Response(content=data, media_type=im["ct"], headers={"Cache-Control": "private, max-age=86400"})
+    if im.get("path"):
+        try:
+            data, ct = await asyncio.to_thread(storage.get_object, im["path"])
+        except Exception:
+            data = None
+    else:
+        data = None
+    if data is None:
+        doc = await db.own_images.find_one({"_id": f"{sid}:{iid}"})
+        if not doc:
+            raise HTTPException(404, "Картинка не найдена во внешнем хранилище и в базе")
+        data, ct = doc["data"], doc.get("ct") or im["ct"]
+    return Response(content=data, media_type=ct, headers={"Cache-Control": "private, max-age=86400"})
 
 
 def _json(raw: str) -> dict:
@@ -295,8 +317,22 @@ async def train(sid: str, u: dict = Depends(get_current_user)):
         raise HTTPException(400, "Опишите стратегию подробнее (от 20 символов) или добавьте изображение")
     imgs = []
     for im in d["images"][:12]:
-        data, _ = await asyncio.to_thread(storage.get_object, im["path"])
+        if im.get("path"):
+            try:
+                data, _ = await asyncio.to_thread(storage.get_object, im["path"])
+            except Exception:
+                data = None
+        else:
+            data = None
+        if data is None:
+            doc = await db.own_images.find_one({"_id": f"{sid}:{im['id']}"})
+            data = doc["data"] if doc else None
+        if not data:
+            log.warning("own train %s: image %s unreadable, skipped", sid, im["id"])
+            continue
         imgs.append(ImageContent(image_base64=base64.b64encode(data).decode()))
+    if not imgs and d["images"]:
+        raise HTTPException(422, f"Ни одну из {len(d['images'])} картинок не удалось прочитать — перезагрузите их")
     notes = "\n".join(f"Картинка {i + 1}: {im['note']}" for i, im in enumerate(d["images"][:12]) if im.get("note"))
     chat = LlmChat(api_key=llm_key(), session_id=f"own-{uuid.uuid4()}", system_message=RULE_SYS).with_model(*model_for("openai", "gpt-5.4"))
     try:

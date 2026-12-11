@@ -35,3 +35,7 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
 def get_object(path: str) -> tuple:
     r = _call("GET", path)
     return r.content, r.headers.get("Content-Type", "application/octet-stream")
+
+
+def delete_object(path: str) -> None:
+    _call("DELETE", path)
