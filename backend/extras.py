@@ -30,6 +30,11 @@ class YtAddIn(BaseModel):
     chat_all: bool = False
 
 
+class YtTimeRange(BaseModel):
+    start: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
 class YtItem(BaseModel):
     id: str
     title: str = ""
@@ -48,6 +53,8 @@ class YtItem(BaseModel):
     parse_mode: str = Field("auto", pattern="^(auto|session|ai)$")
     schedule: str = Field("always", pattern="^(always|auto|custom)$")
     hours: List[Annotated[int, Field(ge=0, le=23)]] = []
+    days: List[Annotated[int, Field(ge=0, le=6)]] = []
+    time_ranges: List[YtTimeRange] = []
     candle_sync: Optional[bool] = None
 
 

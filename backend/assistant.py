@@ -4,7 +4,8 @@ import os
 import time
 import uuid
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -107,6 +108,13 @@ async def snapshot(uid: str) -> str:
     good = sorted(((h, _agg(v)) for h, v in hrs.items() if len(v) >= 10), key=lambda x: x[1]["wr"] or 0)
     if good:
         out.append("Часы UTC — худшие: " + ", ".join(f"{h}ч WR {a['wr']}%" for h, a in good[:3]) + "; лучшие: " + ", ".join(f"{h}ч WR {a['wr']}%" for h, a in good[-3:]))
+    days = defaultdict(list)
+    for r in fx:
+        days[datetime.fromisoformat(r["opened_at"]).astimezone(ZoneInfo(s["signal_tz"])).weekday()].append(r)
+    day_names = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+    good_days = sorted(((d, _agg(v)) for d, v in days.items() if len(v) >= 10), key=lambda x: x[1]["wr"] or 0)
+    if good_days:
+        out.append("Дни недели по местному времени — худшие: " + ", ".join(f"{day_names[d]} WR {a['wr']}%" for d, a in good_days[:3]) + "; лучшие: " + ", ".join(f"{day_names[d]} WR {a['wr']}%" for d, a in good_days[-3:]))
     sp = [r for r in rows if r["kind"] == "special"]
     if sp:
         out.append(_fmt("Спецпроекты", _agg(sp)))

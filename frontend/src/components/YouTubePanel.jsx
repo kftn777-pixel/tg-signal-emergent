@@ -135,7 +135,7 @@ export default function YouTubePanel({ tgChannels = [], settings, refresh }) {
   }, []);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
   const strip = (c) => ({ id: c.id, title: c.title, url: c.url, real: c.real !== false, mult: c.mult ?? 1, chat_all: !!c.chat_all, preset: c.preset || null,
-    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], candle_sync: c.candle_sync ?? null });
+    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], days: c.days || [], time_ranges: c.time_ranges || [], candle_sync: c.candle_sync ?? null });
   const save = async (next) => { await call(() => api.put("/youtube/channels", { channels: next.map(strip) })); load(); };
   const add = async () => {
     const r = await call(() => api.post("/youtube/channels/add", { link }), "YouTube-канал добавлен");

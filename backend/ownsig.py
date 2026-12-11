@@ -247,11 +247,18 @@ async def del_image(sid: str, iid: str, u: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
+class OwnTimeRange(BaseModel):
+    start: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
 class OwnChIn(BaseModel):
     mult: Optional[float] = Field(None, gt=0, le=20)
     priority: Optional[str] = Field(None, pattern="^(|signal|manual)$")
     schedule: Optional[str] = Field(None, pattern="^(always|auto|custom)$")
     hours: Optional[List[int]] = None
+    days: Optional[List[int]] = None
+    time_ranges: Optional[List[OwnTimeRange]] = None
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
 

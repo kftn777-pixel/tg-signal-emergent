@@ -110,6 +110,11 @@ class VerifyIn(BaseModel):
     password: str = ""
 
 
+class TimeRange(BaseModel):
+    start: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
 class ChannelItem(BaseModel):
     id: int
     title: str = ""
@@ -122,6 +127,8 @@ class ChannelItem(BaseModel):
     priority: str = Field("", pattern="^(|signal|manual)$")
     schedule: str = Field("always", pattern="^(always|auto|custom)$")
     hours: List[Annotated[int, Field(ge=0, le=23)]] = []
+    days: List[Annotated[int, Field(ge=0, le=6)]] = []
+    time_ranges: List[TimeRange] = []
     candle_sync: Optional[bool] = None
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
@@ -576,7 +583,7 @@ async def bot_force_start(u: dict = Depends(get_current_user)):
             for c in chans:
                 if str(c["id"]) in channels_off_guard and (c.get("snap_guard") or (c.get("schedule") or "always") != "always"):
                     c.pop("snap_guard", None)
-                    c["schedule"], c["hours"] = "always", []
+                    c["schedule"], c["hours"], c["days"], c["time_ranges"] = "always", [], [], []
                     changed = True
             if changed:
                 fields[key] = chans

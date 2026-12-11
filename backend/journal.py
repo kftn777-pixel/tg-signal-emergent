@@ -11,7 +11,7 @@ IDLE_MIN = 90
 
 
 def _cid(raw: str):
-    if str(raw).startswith("yt:"):
+    if str(raw).startswith(("yt:", "own:")):
         return raw
     try:
         return int(raw)
@@ -140,15 +140,70 @@ async def session_live(uid: str, ch: dict) -> bool:
     return bool(sess and sess.get("asset") and sess.get("updated_at") and datetime.fromisoformat(sess["updated_at"]) > now() - timedelta(minutes=30))
 
 
+async def schedule_recommendations(uid: str, tz: str) -> dict:
+    since = iso(now() - timedelta(days=30))
+    rows = await db.trades.find({"user_id": uid, "status": "closed", "opened_at": {"$gte": since},
+                                 "kind": {"$in": ["virtual", "pocket", "special"]}, "result": {"$in": ["win", "loss"]}},
+                                {"_id": 0, "opened_at": 1, "result": 1}).to_list(30000)
+    z = ZoneInfo(tz)
+    slots, weekdays = {}, {}
+    for row in rows:
+        local = datetime.fromisoformat(row["opened_at"]).astimezone(z)
+        slot = slots.setdefault((local.weekday(), local.hour), {"n": 0, "wins": 0})
+        slot["n"] += 1
+        slot["wins"] += row["result"] == "win"
+        day = weekdays.setdefault(local.weekday(), {"n": 0, "wins": 0})
+        day["n"] += 1
+        day["wins"] += row["result"] == "win"
+    def wr(item: dict) -> float:
+        return item["wins"] / item["n"] * 100 if item["n"] else 0
+    ranked_slots = sorted(((wr(v), v["n"], wd, hour, v) for (wd, hour), v in slots.items() if v["n"] >= 3),
+                          key=lambda x: (x[0], x[1]), reverse=True)
+    if len(ranked_slots) < 5:
+        ranked_slots = sorted(((wr(v), v["n"], wd, hour, v) for (wd, hour), v in slots.items()),
+                              key=lambda x: (x[0], x[1]), reverse=True)
+    ranges = [{"start": f"{hour:02d}:00", "end": f"{(hour + 1) % 24:02d}:00", "weekday": wd,
+               "wr": round(score, 1), "trades": count} for score, count, wd, hour, _ in ranked_slots[:5]]
+    ranked_days = sorted(((wr(v), v["n"], wd, v) for wd, v in weekdays.items() if v["n"] >= 3),
+                         key=lambda x: (x[0], x[1]), reverse=True)
+    if not ranked_days:
+        ranked_days = sorted(((wr(v), v["n"], wd, v) for wd, v in weekdays.items()),
+                             key=lambda x: (x[0], x[1]), reverse=True)
+    return {"recommended_ranges": ranges, "recommended_days": [wd for _, _, wd, _ in ranked_days],
+            "recommended_count": 5, "sample": len(rows)}
+
+
+def _range_contains(local: datetime, item: dict) -> bool:
+    try:
+        start_h, start_m = [int(x) for x in str(item["start"]).split(":")]
+        end_h, end_m = [int(x) for x in str(item["end"]).split(":")]
+    except (KeyError, TypeError, ValueError):
+        return False
+    start, end = start_h * 60 + start_m, end_h * 60 + end_m
+    current = local.hour * 60 + local.minute
+    if start == end:
+        return True
+    return start <= current < end if start < end else current >= start or current < end
+
+
 async def schedule_block(uid: str, ch: dict, s: dict):
     mode = ch.get("schedule") or "always"
     if mode == "always":
         return None
-    hour = datetime.now(ZoneInfo(s["signal_tz"])).hour
+    local = datetime.now(ZoneInfo(s["signal_tz"]))
     if mode == "custom":
-        return None if hour in (ch.get("hours") or []) else "вне выбранных часов торговли канала"
+        days = {int(x) for x in (ch.get("days") or [])}
+        ranges = ch.get("time_ranges") or []
+        if days and local.weekday() not in days:
+            previous_day = (local.weekday() - 1) % 7
+            overnight_previous = any(str(r.get("start", "")) > str(r.get("end", "")) and _range_contains(local, r) and previous_day in days for r in ranges)
+            if not overnight_previous:
+                return "вне выбранных дней торговли канала"
+        if ranges:
+            return None if any(_range_contains(local, r) for r in ranges) else "вне выбранных интервалов торговли канала"
+        return None if local.hour in (ch.get("hours") or []) else "вне выбранных часов торговли канала"
     act = await activity(ch["id"], s["signal_tz"])
-    if act["signals"] < 5 or hour in act["active_hours"] or await session_live(uid, ch):
+    if act["signals"] < 5 or local.hour in act["active_hours"] or await session_live(uid, ch):
         return None
     return "канал сейчас вне своего обычного времени торговли"
 
@@ -157,10 +212,12 @@ async def schedule_block(uid: str, ch: dict, s: dict):
 async def channel_activity(channel_id: str, u: dict = Depends(get_current_user)):
     s = await get_settings(u["user_id"])
     cid = _cid(channel_id)
-    ch = next((c for c in s["tg_channels"] + s.get("yt_channels", []) if c["id"] == cid), None) or {"id": cid}
+    ch = next((c for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", []) if c["id"] == cid), None) or {"id": cid}
     act = await activity(cid, s["signal_tz"])
+    rec = await schedule_recommendations(u["user_id"], s["signal_tz"])
     block = await schedule_block(u["user_id"], ch, s)
-    return {**act, "schedule": ch.get("schedule") or "always", "hours": ch.get("hours") or [], "tz": s["signal_tz"],
+    return {**act, **rec, "schedule": ch.get("schedule") or "always", "hours": ch.get("hours") or [],
+            "days": ch.get("days") or [], "time_ranges": ch.get("time_ranges") or [], "tz": s["signal_tz"],
             "session_live": await session_live(u["user_id"], ch), "trading_now": block is None, "reason": block}
 
 
