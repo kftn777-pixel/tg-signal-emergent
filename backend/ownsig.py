@@ -168,7 +168,7 @@ class SigIn(BaseModel):
 async def create(body: SigIn, u: dict = Depends(get_current_user)):
     d = {"id": str(uuid.uuid4())[:8], "user_id": _uid(u), "name": body.name.strip(), "description": body.description.strip(), "images": [],
          "rules": None, "active": False, "real": False, "timeframes": TFS, "created_at": iso(),
-         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 3600}
+         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 30000}
     if not d["name"]:
         raise HTTPException(422, "Укажите название сигнала")
     await db.own_signals.insert_one(dict(d))
@@ -198,8 +198,8 @@ async def update(sid: str, body: SigUpd, u: dict = Depends(get_current_user)):
         upd["rules"] = _clean(upd["rules"])
     if "timeframes" in upd:
         upd["timeframes"] = [t for t in upd["timeframes"] if t in TFS] or TFS
-    if upd.get("hist_refresh_enabled") and not (upd.get("hist_refresh_sec", d.get("hist_refresh_sec", 3600)) or 0):
-        upd["hist_refresh_sec"] = 3600
+    if upd.get("hist_refresh_enabled") and not (upd.get("hist_refresh_sec", d.get("hist_refresh_sec", 30000)) or 0):
+        upd["hist_refresh_sec"] = 30000
     if upd.get("active") and not (upd.get("rules") or d.get("rules")):
         raise HTTPException(400, "Сначала составьте правила по тексту стратегии или картинкам")
     if "active" in upd or "check_interval_sec" in upd:
@@ -599,10 +599,10 @@ async def _migrate_defaults() -> None:
     """Backfill wr_filter/min_wr on old signals that lack them."""
     res = await db.own_signals.update_many(
         {"wr_filter": {"$exists": False}},
-        {"$set": {"wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 3600}})
+        {"$set": {"wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 30000}})
     res2 = await db.own_signals.update_many(
         {"hist_refresh_sec": {"$exists": False}},
-        {"$set": {"hist_refresh_sec": 3600}})
+        {"$set": {"hist_refresh_sec": 30000}})
     res3 = await db.own_signals.update_many(
         {"hist_refresh_enabled": {"$exists": False}},
         {"$set": {"hist_refresh_enabled": True}})

@@ -11,6 +11,7 @@ import { btnGhost, btnPrimary, btnDanger } from "@/components/kit";
 import { OwnScanControls } from "./OwnScanControls";
 
 const TFS = [5, 10, 15, 30, 60, 300, 900];
+const DEFAULT_REFRESH_SECONDS = 30000;
 const tfLabel = (t) => t < 60 ? `S${t}` : `M${t / 60}`;
 
 function Rules({ r }) {
@@ -32,11 +33,11 @@ function Rules({ r }) {
 
 function History({ d, reload }) {
   const h = d.history;
-  const [refresh, setRefresh] = useState(d.hist_refresh_sec ?? 3600);
+  const [refresh, setRefresh] = useState(d.hist_refresh_sec ?? DEFAULT_REFRESH_SECONDS);
   const [busy, setBusy] = useState(false);
-  const recommendation = d.refresh_recommendation || { seconds: 3600, label: "1 час", reason: "Недостаточно истории — пока безопаснее проверять каждый час" };
-  const refreshEnabled = d.hist_refresh_enabled !== false && Number(d.hist_refresh_sec ?? 3600) > 0;
-  useEffect(() => setRefresh(d.hist_refresh_sec ?? recommendation.seconds), [d.hist_refresh_sec, recommendation.seconds]);
+  const recommendation = d.refresh_recommendation || { seconds: DEFAULT_REFRESH_SECONDS, label: "30000 секунд", reason: "Недостаточно истории — используется безопасный интервал по умолчанию" };
+  const refreshEnabled = d.hist_refresh_enabled !== false && Number(d.hist_refresh_sec ?? DEFAULT_REFRESH_SECONDS) > 0;
+  useEffect(() => setRefresh(d.hist_refresh_sec ?? DEFAULT_REFRESH_SECONDS), [d.hist_refresh_sec]);
   const putRefresh = async (patch) => {
     setBusy(true);
     try { if (await call(() => api.put(`/own/signals/${d.id}`, patch), "Настройки сохранены")) await reload(); }
