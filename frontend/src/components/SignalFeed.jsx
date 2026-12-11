@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { VolNum } from "@/components/MarketVol";
 import { useState } from "react";
-import { Radio, Play } from "lucide-react";
+import { Bell, Radio, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api, call, fmtTime } from "@/lib/api";
@@ -59,7 +59,7 @@ function SignalRow({ s }) {
   );
 }
 
-export default function SignalFeed({ signals, refresh }) {
+export default function SignalFeed({ signals, refresh, signalAlerts }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const send = async () => {
@@ -69,8 +69,26 @@ export default function SignalFeed({ signals, refresh }) {
     if (r) setText("");
     refresh();
   };
+  const alertLabel = signalAlerts?.permission === "granted"
+    ? "ОПОВЕЩЕНИЯ ВКЛ"
+    : signalAlerts?.permission === "denied"
+      ? "ОПОВЕЩЕНИЯ ЗАПРЕЩЕНЫ"
+      : "ВКЛ. ОПОВЕЩЕНИЯ";
+
   return (
-    <Panel testId="signal-feed" title="Лента сигналов" icon={Radio} className="flex flex-col" right={<Link to="/recon" data-testid="signal-feed-recon-link" className="text-[10px] font-mono text-violet-400 hover:text-violet-300">СВЕРКА И СТАТИСТИКА →</Link>}>
+    <Panel testId="signal-feed" title="Лента сигналов" icon={Radio} className="flex flex-col" right={<div className="flex items-center gap-3">
+      <button
+        type="button"
+        data-testid="signal-alerts-button"
+        onClick={signalAlerts?.enable}
+        disabled={signalAlerts?.permission === "unsupported"}
+        className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-400 hover:text-emerald-300 disabled:cursor-not-allowed disabled:text-zinc-600"
+        title="Разрешить звуковые и desktop-оповещения"
+      >
+        <Bell size={12} /> {alertLabel}
+      </button>
+      <Link to="/recon" data-testid="signal-feed-recon-link" className="text-[10px] font-mono text-violet-400 hover:text-violet-300">СВЕРКА И СТАТИСТИКА →</Link>
+    </div>}>
       <div className="flex gap-2 mb-3">
         <Textarea
           data-testid="test-signal-input"

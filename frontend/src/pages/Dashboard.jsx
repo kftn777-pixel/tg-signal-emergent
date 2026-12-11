@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import TopBar from "@/components/TopBar";
 import TelegramPanel from "@/components/TelegramPanel";
@@ -14,9 +14,10 @@ import OptimizerPanel from "@/components/OptimizerPanel";
 import SessionJournal from "@/components/SessionJournal";
 import TraderCompare from "@/components/TraderCompare";
 import VolatilityPanel from "@/components/VolatilityPanel";
+import { playSignalAlert, requestSignalAlerts, showSignalNotification } from "@/lib/signalAlerts";
 
 function useDashboard() {
-  const [data, setData] = useState({ status: null, settings: null, signals: [], trades: [], stats: null, channels: [] });
+  const [data, setData] = useState({ status: null, settings: null, signals: null, trades: [], stats: null, channels: [] });
   const refresh = useCallback(async () => {
     try {
       const keys = ["status", "settings", "signals", "trades", "stats", "channels"];
@@ -34,8 +35,49 @@ function useDashboard() {
   return { ...data, refresh };
 }
 
+function initialNotificationPermission() {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  return window.Notification.permission;
+}
+
+function useSignalAlerts(signals) {
+  const initialized = useRef(false);
+  const notified = useRef(new Set());
+  const [permission, setPermission] = useState(initialNotificationPermission);
+
+  const enable = useCallback(async () => {
+    try {
+      const next = await requestSignalAlerts();
+      setPermission(next);
+    } catch {
+      setPermission(initialNotificationPermission());
+    }
+  }, []);
+
+  useEffect(() => {
+    if (signals === null) return;
+    if (!initialized.current) {
+      signals.forEach((signal) => {
+        if (signal.parsed?.is_signal) notified.current.add(signal.id);
+      });
+      initialized.current = true;
+      return;
+    }
+    signals.forEach((signal) => {
+      if (!signal.parsed?.is_signal || notified.current.has(signal.id)) return;
+      notified.current.add(signal.id);
+      playSignalAlert();
+      showSignalNotification(signal);
+    });
+  }, [signals]);
+
+  return { permission, enable };
+}
+
 export default function Dashboard() {
   const { status, settings, signals, trades, stats, channels, refresh } = useDashboard();
+  const signalAlerts = useSignalAlerts(signals);
+  const visibleSignals = signals || [];
   return (
     <div className="w-full min-h-screen bg-zinc-950 p-4 lg:p-6 text-zinc-100">
       <TopBar status={status} />
@@ -54,7 +96,7 @@ export default function Dashboard() {
           <TraderCompare />
           <VolatilityPanel settings={settings} refresh={refresh} />
           <OptimizerPanel />
-          <SignalFeed signals={signals} refresh={refresh} />
+          <SignalFeed signals={visibleSignals} refresh={refresh} signalAlerts={signalAlerts} />
         </main>
         <div className="col-span-full">
           <TradesTable trades={trades} stats={stats} />
