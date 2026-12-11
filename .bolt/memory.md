@@ -3,18 +3,21 @@
 ## Product intent & audience
 
 - Signal-listening bot that reads Telegram channels (e.g. "Good trade signal") and parses trading signals (currency pair, OTC flag, direction, expiry, entry time) for automated trading consumption.
-- Includes a frontend dashboard polling parsed signals every 3 seconds; user wants perceptible feedback when a valid signal arrives.
+- Frontend dashboard polls parsed signals every 3 seconds; user wants perceptible feedback when a valid signal arrives.
+- A dedicated signal-history view exposes the full signal archive beyond the compact feed on the main screen.
 
 ## Brand personality & voice
 
-- Internal/tooling project; dashboard UI includes some Russian labels (e.g. «ВКЛ. ОПОВЕЩЕНИЯ» button).
+- Internal/tooling project; dashboard UI uses Russian labels throughout (e.g. «ВКЛ. ОПОВЕЩЕНИЯ», «История сигналов», «Назад / Ещё»).
 
 ## Visual design & UX direction
 
-- No full design system; dashboard has a signal feed list.
-- Notification UX pattern: alerts fire only for new valid signals after load (existing signals are baseline; one sound per signal, no duplicates across polls).
-- Desktop notifications require a one-time permission grant via a single-click button in the signal feed; sound plays automatically where browser APIs allow.
-- Browser alert/notify APIs must be guarded against failure/unavailability (safe no-op fallbacks).
+- Dashboard has a signal feed list plus a separate paged history page («История сигналов», 50 per page, newest first, «Назад / Ещё» pagination).
+- History page features: status filter (распознаю, ждёт вход, в работе, готово, не сигнал, пропущен, ошибка), text/channel search, refresh button.
+- History entry layout: date/time, channel, parsed asset, direction (▲ покупка / ▼ продажа), expiry, entry time, original message.
+- Navigation pattern: feed panel header link («ИСТОРИЯ СИГНАЛОВ →») plus a top-nav button; new views get their own route.
+- Notification UX pattern: alerts fire only for new valid signals after load; one sound per signal, no duplicates across polls.
+- Desktop notifications require one-time permission via a single-click button; sound plays automatically where browser APIs allow; alert/notify APIs must be guarded against failure/unavailability (safe no-op fallbacks).
 
 ## Decisions, constraints & rationale
 
@@ -24,7 +27,10 @@
   - Deterministic card result takes precedence over trained channel memory.
   - Pair matching tolerates OCR lowercase output (e.g. `chfnok otc` → `CHFNOK OTC`).
 - Alert helper is a standalone module isolated from the dashboard, enabling syntax-only validation.
-- Dependency management: existing peer-version conflict between calendar package and `date-fns`; use package manager's legacy peer resolution without changing declared dependencies.
+- Backend signals endpoint extended with paging, status filtering, and text search; underlying stored data unchanged.
+- History built entirely from already-stored signals (no schema changes).
+- JSX validation workflow: `node --check` can't parse JSX; use esbuild standalone transform (esbuild works without installed node_modules) to validate frontend files; backend checked via compile check.
+- Dependency management: existing peer-version conflict between calendar package and `date-fns`; use legacy peer resolution without changing declared dependencies.
 - Runs with `python3` only (no `python` alias); no test runner installed — verification uses syntax checks + direct parser smoke tests.
 - An optional AI package may fail on import during smoke tests; the deterministic parser is isolated from optional deps so it can be tested standalone.
 - Full frontend builds may be impossible in the environment (package installs can time out); communicate verification limitations clearly.
@@ -33,4 +39,4 @@
 
 - Whether all Good Trade card variants (other expiries, layouts, languages) are covered — only the one-minute sample format is verified.
 - Whether other channels/formats are misclassified by the same overlap/expiry logic.
-- Full frontend build with the new alert features has not been verified; runtime behavior of notifications unconfirmed.
+- Full frontend build not verified; runtime behavior of notifications and the new history page (paging, filters, routing) unconfirmed — needs manual click-through in preview.
