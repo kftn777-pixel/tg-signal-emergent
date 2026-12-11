@@ -212,7 +212,42 @@ function DialogPicker({ dialogs, selected, toggle }) {
   );
 }
 
-function ChannelManager({ selected, refresh }) {
+function BotToken({ settings, refresh }) {
+  const [state, setState] = useState(null);
+  const [tok, setTok] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = async () => { const r = await call(() => api.get("/telegram/bot-token")); if (r) setState(r); };
+  useEffect(() => { load(); }, []);
+  if (!state) return null;
+  const save = async () => {
+    setBusy(true);
+    const r = await call(() => api.post("/telegram/bot-token", { token: tok }));
+    setBusy(false);
+    if (r) { toast.success("Резервный бот подключён"); setTok(""); load(); refresh(); }
+  };
+  const clear = async () => { await call(() => api.post("/telegram/bot-token", { token: "" }), "Резервный бот отключён"); load(); refresh(); };
+  return (
+    <div className="flex flex-col gap-1 border border-zinc-800 p-2">
+      <div className="text-[11px] text-zinc-300 font-semibold">Резервный бот (дублирование прослушивания)</div>
+      {state.saved ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-zinc-400">@{state.bot_username || "бот"} · подключён</span>
+          <Button data-testid="tg-bot-token-clear" onClick={clear} className={`${btnGhost} h-6 text-[10px]`}>Убрать</Button>
+        </div>
+      ) : (
+        <>
+          <p className="text-[11px] text-zinc-400 leading-snug">Создайте бота у @BotFather, добавьте его в выбранные каналы администратором и включите «дубль ботом» у нужного канала. Бот передаст сообщение в систему, если основной канал прослушивания его пропустил.</p>
+          <div className="flex gap-1">
+            <Input data-testid="tg-bot-token-input" className={`${inputCls} text-[11px]`} value={tok} onChange={(e) => setTok(e.target.value)} placeholder="Токен бота от @BotFather" />
+            <Button data-testid="tg-bot-token-save" disabled={busy || !tok.trim()} onClick={save} className={`${btnGhost} h-8 px-2 text-[10px]`}>OK</Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ChannelManager({ selected, settings, refresh }) {
   const [dialogs, setDialogs] = useState(null);
   const [link, setLink] = useState("");
   const save = async (channels, ok) => {
@@ -231,6 +266,7 @@ function ChannelManager({ selected, refresh }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="label-x">Каналы ({selected.length}) · множитель ставки · PO вкл/выкл</div>
+      <BotToken settings={settings} refresh={refresh} />
       <div data-testid="tg-selected-channels" className="flex flex-col border border-zinc-800 divide-y divide-zinc-800">
         {selected.length === 0 && <span className="text-xs text-zinc-500 font-mono p-2">[ НЕ ВЫБРАНО ]</span>}
         {selected.map((c) => (
@@ -255,6 +291,11 @@ function ChannelManager({ selected, refresh }) {
             <FocusButton id={c.id} title={c.title} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
+            <label title="Резервное прослушивание ботом: если основной канал прослушивания пропустит сообщение, бот передаст его в систему как дубль. Дубликаты не приводят к повторной сделке. Бот должен быть администратором канала." className="flex items-center gap-1 text-[10px] text-zinc-400">
+              <Switch data-testid={`tg-channel-botlisten-${c.id}`} checked={!!c.bot_listen} className="scale-75 data-[state=checked]:bg-[#00B8D4]"
+                onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, bot_listen: v } : x)), v ? "Дублирование ботом включено" : "Дублирование ботом выключено")} />
+              дубль ботом
+            </label>
             <Switch data-testid={`tg-channel-real-${c.id}`} checked={c.real !== false} className="scale-75 data-[state=checked]:bg-[#00E676]"
               onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, real: v } : x)))} />
             <button data-testid={`tg-channel-remove-${c.id}`} onClick={() => save(selected.filter((x) => x.id !== c.id))} className="text-zinc-500 hover:text-[#FF3B30]">
@@ -296,7 +337,7 @@ export default function TelegramPanel({ status, settings, refresh }) {
       }>
       {t.authorized ? (
         <div className="flex flex-col gap-3">
-          <ChannelManager selected={t.channels || []} refresh={refresh} />
+          <ChannelManager selected={t.channels || []} settings={settings} refresh={refresh} />
           <Button data-testid="tg-logout-btn" onClick={logout} className={btnDanger}><LogOut size={13} className="mr-1" /> Выйти из Telegram</Button>
         </div>
       ) : t.awaiting_code ? (

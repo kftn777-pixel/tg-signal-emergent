@@ -53,7 +53,7 @@ INDEXES = {
     "po_candles": [IndexModel([("asset", ASCENDING), ("ts", ASCENDING)], name="asset_ts")],
 }
 
-SECRET_FIELDS = ["tg_api_hash", "tg_session", "po_ssid_demo", "po_ssid_real", "yt_cookies", "yt_ext_token_hash"]
+SECRET_FIELDS = ["tg_api_hash", "tg_session", "tg_bot_token", "po_ssid_demo", "po_ssid_real", "yt_cookies", "yt_ext_token_hash"]
 
 app = FastAPI()
 ALLOWED_ORIGINS = [x.strip().rstrip("/") for x in os.environ["CORS_ORIGINS"].split(",") if x.strip() and x.strip() != "*"]
@@ -114,6 +114,7 @@ class ChannelItem(BaseModel):
     id: int
     title: str = ""
     real: bool = True
+    bot_listen: bool = False
     mult: float = Field(1.0, gt=0, le=20)
     preset: Optional[dict] = None
     preset_enabled: bool = False
@@ -378,6 +379,38 @@ async def tg_logout(u: dict = Depends(get_current_user)):
     await tg_for(uid_of(u)).logout()
     await update_settings(uid_of(u), {"tg_session": ""})
     return {"ok": True}
+
+
+class BotTokenIn(BaseModel):
+    token: str = Field("", max_length=60)
+
+
+@api.post("/telegram/bot-token")
+async def tg_bot_token(body: BotTokenIn, u: dict = Depends(get_current_user)):
+    """Save (or clear) the backup relay bot token; token stays in settings, never in the frontend."""
+    uid = uid_of(u)
+    token = body.token.strip()
+    if token and not re.fullmatch(r"\d{6,}:[A-Za-z0-9_-]{20,}", token):
+        raise HTTPException(400, "Токен бота выглядит неправильно — скопируйте его из @BotFather целиком")
+    if token:
+        import tg_backup
+        info = await tg_backup.bot_info(token)
+        if not info:
+            raise HTTPException(400, "Telegram не принял этот токен — проверьте его у @BotFather")
+        await update_settings(uid, {"tg_bot_token": token})
+        return {"ok": True, "bot_username": info.get("username")}
+    await update_settings(uid, {"tg_bot_token": ""})
+    return {"ok": True}
+
+
+@api.get("/telegram/bot-token")
+async def tg_bot_token_get(u: dict = Depends(get_current_user)):
+    s = await get_settings(uid_of(u))
+    import tg_backup
+    token = s.get("tg_bot_token") or ""
+    info = await tg_backup.bot_info(token) if token else None
+    return {"saved": bool(token), "bot_username": (info or {}).get("username"),
+            "listening": sorted({str(c["id"]) for c in s.get("tg_channels", []) if c.get("bot_listen")})}
 
 
 # Pocket Option
@@ -902,6 +935,8 @@ async def startup():
                                   asyncio.create_task(yt_monitor.sync(yt_monitor.fan_out)), asyncio.create_task(report_loop()),
                                   asyncio.create_task(zone_loop()), asyncio.create_task(elog.doctor_loop()),
                                   asyncio.create_task(optimizer_autotune_loop()), asyncio.create_task(__import__("watch").watch_loop()), asyncio.create_task(ownsig.scan_loop()), asyncio.create_task(poaccounts.keep_loop()), asyncio.create_task(candlecheck.loop())]
+        import tg_backup
+        app.state.leader_tasks.append(asyncio.create_task(tg_backup.loop()))
 
     async def follow():
         for t in app.state.leader_tasks:
