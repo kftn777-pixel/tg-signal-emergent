@@ -378,7 +378,7 @@ async def close_session_log(log_id: str, reason: str) -> None:
     await db.session_log.update_one({"id": log_id, "ended_at": None}, {"$set": {"ended_at": iso(), "end_reason": reason}})
 
 
-async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, expiry=None, trade=True, late=0, fire_at=None) -> dict:
+async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, expiry=None, trade=True, late=0, fire_at=None, entry_time=None) -> dict:
     expiry = s["default_expiry"] if manual(s, ch) else expiry or 60
     if not trade:
         day = msk_now(s).strftime("%Y%m%d")
@@ -390,7 +390,7 @@ async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, 
                                                               "po_asset": sess["asset"] + ("_otc" if sess["otc"] else ""), "expiry_seconds": expiry, "session": True}, note=note)
         return {**sig, "status": "skipped", "note": note}
     p = {"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": direction, "expiry_seconds": expiry,
-         "entry_time": None, "po_asset": sess["asset"] + ("_otc" if sess["otc"] else ""), "session": True,
+         "entry_time": entry_time, "po_asset": sess["asset"] + ("_otc" if sess["otc"] else ""), "session": True,
          **({"fire_at": fire_at, "candle_entry": True} if fire_at else {})}
     step = 0
     if overlap and sess.get("last_signal_id"):
@@ -495,7 +495,7 @@ async def plan_override(uid: str, chat_id, action: str, direction: str | None = 
     return {"ok": True, "action": "force", "signal_id": sig["id"], "direction": direction}
 
 
-async def start_session_trade(uid: str, chat_id, direction: str) -> dict:
+async def start_session_trade(uid: str, chat_id, direction: str, asset: str | None = None, entry_time: str | None = None) -> dict:
     """Manual launch of the session's first trade: the trader hasn't posted an entry yet."""
     s = await get_settings(uid)
     ch = channel_meta(s, chat_id)
@@ -504,14 +504,27 @@ async def start_session_trade(uid: str, chat_id, direction: str) -> dict:
     sess = await db.channel_sessions.find_one(key, {"_id": 0})
     if not sess or not sess.get("asset"):
         return {"ok": False, "error": "Сессия не активна: пара ещё не объявлена этим каналом"}
-    minute = msk_now(s).strftime("%H:%M")
+    if asset:
+        a = alias_asset(asset)
+        if not known_asset(a):
+            return {"ok": False, "error": f"Неизвестный актив «{a}»"}
+        otc = bool(re.search(r"OTC|ОТС", asset, re.I)) or bool(sess.get("otc"))
+        if a != sess.get("asset") or otc != sess.get("otc"):
+            await db.channel_sessions.update_one(key, {"$set": {"asset": a, "otc": otc, "updated_at": iso()}})
+            sess = {**sess, "asset": a, "otc": otc}
+    if entry_time:
+        hh, mm = map(int, entry_time.split(":"))
+        entry_time = f"{hh:02d}:{mm:02d}"
+        minute = entry_time
+    else:
+        minute = msk_now(s).strftime("%H:%M")
     mkey = msk_now(s).strftime("%Y%m%d") + minute.replace(":", "")
     if (sess.get("executed") or {}).get(mkey):
         return {"ok": False, "error": "На эту свечу вход уже исполнен"}
     sig = {"id": str(uuid.uuid4()), "user_id": uid, "text": "[ручной запуск 1-й сделки сессии]", "channel": ch["title"] if ch else str(chat_id),
            "channel_id": chat_id, "source": "manual", "received_at": iso(), "status": "parsing", "parsed": None, "note": ""}
     await db.signals.insert_one(dict(sig))
-    r = await session_trade(uid, sig, sess, key, direction, False, minute, s, ch)
+    r = await session_trade(uid, sig, sess, key, direction, False, minute, s, ch, entry_time=entry_time)
     return {"ok": True, "status": r.get("status"), "signal_id": sig["id"], "note": r.get("note", "")}
 
 

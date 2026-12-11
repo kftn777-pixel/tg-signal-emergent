@@ -3,7 +3,8 @@ import { Zap, Ban, Play } from "lucide-react";
 import { api, call } from "@/lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { btnPrimary, btnGhost } from "@/components/kit";
+import { Input } from "@/components/ui/input";
+import { btnPrimary, btnGhost, inputCls } from "@/components/kit";
 
 const btn = "text-[10px] border border-zinc-800 px-1 h-6 inline-flex items-center gap-1";
 
@@ -22,22 +23,53 @@ function DirChoice({ onPick, onClose, title, testPrefix }) {
 }
 
 export function SessionStartButton({ c }) {
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [pick, setPick] = useState(false);
-  const run = async (direction) => {
-    setPick(false);
+  const [asset, setAsset] = useState("");
+  const [t, setT] = useState("");
+  const [dir, setDir] = useState(null);
+  const reset = () => { setOpen(false); setAsset(""); setT(""); setDir(null); };
+  const run = async () => {
     setBusy(true);
-    const r = await call(() => api.post("/bot/session-start", { chat_id: String(c.id), direction }), "Первая сделка сессии запущена");
+    const r = await call(() => api.post("/bot/session-start", {
+      chat_id: String(c.id), direction: dir,
+      asset: asset.trim() || undefined,
+      entry_time: /^\d{1,2}[:.]\d{2}$/.test(t.trim()) ? t.trim().replace(".", ":") : undefined,
+    }), "Первая сделка сессии запущена");
     setBusy(false);
-    if (!r) return;
+    if (r) reset();
   };
+  const canRun = !!dir;
   return (
     <>
-      <button data-testid={`tg-channel-session-start-${c.id}`} onClick={() => setPick(true)} disabled={busy} title="Вручную запустить первую сделку сессии по этому каналу"
+      <button data-testid={`tg-channel-session-start-${c.id}`} onClick={() => setOpen(true)} disabled={busy} title="Вручную запустить первую сделку сессии по этому каналу"
         className={`${btn} text-[#00E676] hover:text-emerald-300 disabled:text-zinc-600`}>
         {busy ? "..." : <><Play size={11} /> 1-я сделка</>}
       </button>
-      {pick && <DirChoice title={`1-я сделка сессии · ${c.title}`} testPrefix="session-start" onPick={run} onClose={() => setPick(false)} />}
+      {open && (
+        <Dialog open onOpenChange={(o) => !o && reset()}>
+          <DialogContent className="rounded-sm bg-zinc-950 border-zinc-800 max-w-sm" data-testid="session-start-dialog">
+            <DialogHeader><DialogTitle>1-я сделка сессии · {c.title}</DialogTitle></DialogHeader>
+            <div className="flex flex-col gap-2 text-xs">
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400 text-[11px]">Пара (пусто — как объявлено в сессии)</span>
+                <Input data-testid="session-start-asset" className={`${inputCls} h-8 text-xs`} value={asset} onChange={(e) => setAsset(e.target.value)} placeholder="EURUSD или EUR/USD OTC" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400 text-[11px]">Время входа (пусто — сейчас)</span>
+                <Input data-testid="session-start-time" className={`${inputCls} h-8 text-xs`} value={t} onChange={(e) => setT(e.target.value)} placeholder="14:05" inputMode="numeric" />
+              </label>
+              <div className="flex gap-2">
+                <Button data-testid="session-start-call" onClick={() => setDir("call")} className={`flex-1 ${dir === "call" ? btnPrimary : btnGhost}`}>▲ Покупка</Button>
+                <Button data-testid="session-start-put" onClick={() => setDir("put")} className={`flex-1 ${dir === "put" ? btnPrimary : btnGhost}`}>▼ Продажа</Button>
+              </div>
+              <Button data-testid="session-start-run" disabled={!canRun || busy} onClick={run} className={`${btnPrimary} h-auto min-h-8 whitespace-normal`}>
+                {busy ? "Запускаю..." : "Запустить сделку"}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   );
 }

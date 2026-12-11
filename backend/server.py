@@ -532,12 +532,14 @@ async def bot_plan_override(body: OverrideIn, u: dict = Depends(get_current_user
 class SessionStartIn(BaseModel):
     chat_id: str
     direction: str = Field(pattern="^(call|put)$")
+    asset: Optional[str] = Field(None, max_length=20)
+    entry_time: Optional[str] = Field(None, pattern="^\\d{1,2}[:.]\\d{2}$")
 
 
 @api.post("/bot/session-start")
 async def bot_session_start(body: SessionStartIn, u: dict = Depends(get_current_user)):
     """Manually launch the session's first trade for a channel."""
-    r = await engine.start_session_trade(uid_of(u), body.chat_id, body.direction)
+    r = await engine.start_session_trade(uid_of(u), body.chat_id, body.direction, body.asset, body.entry_time)
     if not r.get("ok"):
         raise HTTPException(409, r.get("error", "Не удалось запустить сделку"))
     return r
