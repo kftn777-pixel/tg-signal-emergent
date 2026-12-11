@@ -65,7 +65,7 @@ export const btnDanger = "h-8 rounded-sm border border-red-500/50 bg-transparent
 const CANDLE_RU = { win: "плюс", loss: "минус", draw: "ничья" };
 
 // Единая ИИ-подсказка по временным настройкам: rec — объект {label, reason, seconds, hours, apply}
-export function AiHint({ rec, onApply, applyLabel = "Применить рекомендацию ИИ", testId = "ai-hint" }) {
+export function AiHint({ rec, onApply, applyLabel = "Применить рекомендацию ИИ", testId = "ai-hint", chips }) {
   if (!rec) return null;
   return (
     <div data-testid={testId} className="border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] text-amber-200 col-span-2">
@@ -74,6 +74,14 @@ export function AiHint({ rec, onApply, applyLabel = "Применить реко
         <span>{rec.label}</span>
       </div>
       {rec.reason && <div className="text-zinc-400 mt-1">{rec.reason}</div>}
+      {chips?.length > 0 && (
+        <div className="flex flex-wrap gap-1 mt-1.5">
+          {chips.map((chip) => (
+            <button key={chip.label} type="button" onClick={chip.onClick} title="Подставить в поле выше"
+              className={`border px-1.5 h-5 text-[11px] font-mono transition-colors ${chip.active ? "border-amber-300 bg-amber-400/25 text-white" : "border-amber-400/50 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20"}`}>{chip.label}</button>
+          ))}
+        </div>
+      )}
       {onApply && rec.apply !== undefined && (
         <button type="button" data-testid={`${testId}-apply`} onClick={() => onApply(rec.apply)} className="mt-2 border border-amber-400/60 bg-amber-400/10 px-2 h-6 text-[11px] text-amber-300 hover:bg-amber-400/20">{applyLabel}</button>
       )}

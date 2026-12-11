@@ -17,10 +17,13 @@ const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_m
 const expLabel = (s) => (Number(s) >= 60 ? `${Number(s) / 60} мин` : `${s} сек`);
 const hourLabel = (h) => `${String(h).padStart(2, "0")}:00`;
 
-function Num({ k, label, f, set }) {
+function Num({ k, label, f, set, recommended }) {
+  const isRec = recommended !== undefined && Number(f[k]) === Number(recommended) && f[k] !== "" && f[k] !== undefined;
   return (
     <Field label={label}>
-      <Input data-testid={`setting-${k}`} type="number" step="any" className={inputCls} value={f[k] ?? ""} onChange={(e) => set(k, e.target.value)} />
+      <Input data-testid={`setting-${k}`} type="number" step="any"
+        className={`${inputCls} ${isRec ? "border-amber-400/70 bg-amber-400/10 text-amber-200" : ""}`}
+        value={f[k] ?? ""} onChange={(e) => set(k, e.target.value)} />
     </Field>
   );
 }
@@ -153,6 +156,7 @@ export default function BotPanel({ status, settings, refresh }) {
   const hoursHint = rec?.best_hours?.length ? {
     label: `ИИ советует торговать в часы: ${rec.best_hours.map(hourLabel).join(", ")} — лучшая прибыль по истории за 30 дней`,
   } : null;
+  const bestHours = rec?.best_hours || [];
 
   const toggle = async (v) => {
     await call(() => api.post("/bot/auto-trade", { enabled: v }), v ? "Автоторговля включена" : "Автоторговля выключена");
@@ -203,7 +207,7 @@ export default function BotPanel({ status, settings, refresh }) {
           <Num k="mg_base" label="Мартин: база $" f={f} set={set} />
           <Num k="mg_multiplier" label="Мартин: множ." f={f} set={set} />
           <Num k="mg_max_steps" label="Мартин: шагов" f={f} set={set} />
-          <Num k="default_expiry" label="Экспирация по умолч., сек" f={f} set={set} />
+          <Num k="default_expiry" label="Экспирация по умолч., сек" f={f} set={set} recommended={rec?.expiry_profit != null ? rec.expiry_seconds : undefined} />
           {expHint && <AiHint testId="ai-expiry-hint" rec={expHint} onApply={(v) => set("default_expiry", v)} />}
           <Num k="max_trades_per_day" label="Лимит сделок/день" f={f} set={set} />
           <Num k="max_daily_loss" label="Лимит убытка/день $" f={f} set={set} />
@@ -228,12 +232,16 @@ export default function BotPanel({ status, settings, refresh }) {
         <div className="grid grid-cols-2 gap-2 items-end">
           <label className="col-span-2 flex items-center justify-between text-xs"><span>Утренний совет ИИ (что вчера сработало и что поменять)</span>
             <Switch data-testid="setting-morning_advice" checked={f.morning_advice ?? true} onCheckedChange={(v) => set("morning_advice", v)} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
-          <Num k="advice_hour" label="Час совета ИИ (0–23)" f={f} set={set} />
+          <Num k="advice_hour" label="Час совета ИИ (0–23)" f={f} set={set} recommended={bestHours[0]} />
           <Num k="charts_every_h" label="Графики в Telegram каждые N ч (0 — нет)" f={f} set={set} />
           <Button data-testid="charts-now-btn" onClick={() => call(() => api.post("/reports/charts-now"), "Графики отправлены в «Избранное»")} className="col-span-2 h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Графики в Telegram сейчас (панель + спецпроекты)</Button>
           <Num k="report_hour" label="Час отчёта (0–23)" f={f} set={set} />
           <Button data-testid="report-now-btn" onClick={() => call(() => api.post("/reports/send-now"), "Отчёт отправлен в «Избранное»")} className="h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Отчёт сейчас</Button>
-          {hoursHint && <AiHint testId="ai-hours-hint" rec={hoursHint} />}
+          {hoursHint && <AiHint testId="ai-hours-hint" rec={hoursHint} chips={bestHours.map((h) => ({
+            label: hourLabel(h),
+            active: Number(f.advice_hour) === h,
+            onClick: () => set("advice_hour", h),
+          }))} />}
         </div>
         <p className="text-[10px] text-zinc-500 -mt-1">Автовыключение: 0 — выключено. Канал перестаёт делать реальные ставки, вы получите уведомление.</p>
         <Button data-testid="save-settings-btn" onClick={save} className={btnPrimary}><Save size={13} className="mr-1" /> Сохранить</Button>
