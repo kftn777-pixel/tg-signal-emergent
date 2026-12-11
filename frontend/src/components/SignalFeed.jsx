@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, call, fmtTime } from "@/lib/api";
 import { Panel, DirBadge, btnPrimary, CandleMark } from "@/components/kit";
 import { SignalFix } from "@/components/ChannelAI";
+import { PlanOverrideButtons } from "@/components/SessionControls";
 
 const STATUS = {
   parsing: ["Распознаю", "text-zinc-300"],
@@ -56,6 +57,7 @@ function SignalRow({ s }) {
       </details>}
       {s.audio_status === "error" && <p className="text-[11px] text-amber-500/80 mt-0.5">⚠ {s.audio_error}</p>}
       {s.image_note && <p className="text-[11px] text-amber-500/80 mt-0.5">⚠ {s.image_note}</p>}
+      {s.status === "executing" && p.candle_entry && !p.resolved && <PlanOverrideButtons s={s} />}
       <SignalFix s={s} />
     </div>
   );

@@ -465,6 +465,56 @@ _GATES: dict = {}
 LEAD, DECIDE = 0.5, 1.0
 
 
+async def pending_plan_signal(uid: str, chat_id) -> dict | None:
+    """The upcoming plan entry for this channel: newest executing signal with an undecided gate."""
+    key = {"user_id": uid, "channel_id": chat_id, "status": "executing", "parsed.candle_entry": True}
+    rows = await db.signals.find(key, {"_id": 0}).sort("received_at", -1).limit(5).to_list(5)
+    for r in rows:
+        gid = (r.get("parsed") or {}).get("gate_id")
+        if gid and gid in _GATES and not _GATES[gid].done():
+            return r
+    return None
+
+
+async def plan_override(uid: str, chat_id, action: str, direction: str | None = None) -> dict:
+    """Force or cancel the upcoming plan entry before the 1-s decision window."""
+    sig = await pending_plan_signal(uid, chat_id)
+    if not sig:
+        return {"ok": False, "error": "Запланированного входа по плану нет"}
+    gid = sig["parsed"]["gate_id"]
+    fut = _GATES[gid]
+    if action == "cancel":
+        fut.set_result(None)
+        await set_signal(sig["id"], status="skipped", note="Отменено вручную до окна входа")
+        return {"ok": True, "action": "cancel", "signal_id": sig["id"]}
+    if direction not in ("call", "put"):
+        return {"ok": False, "error": "Укажите направление: call или put"}
+    fut.set_result({"direction": direction})
+    await set_signal(sig["id"], parsed={**sig["parsed"], "direction": direction, "resolved": True, "manual_force": True},
+                     note=f"Направление задано вручную: {'покупка' if direction == 'call' else 'продажа'}")
+    return {"ok": True, "action": "force", "signal_id": sig["id"], "direction": direction}
+
+
+async def start_session_trade(uid: str, chat_id, direction: str) -> dict:
+    """Manual launch of the session's first trade: the trader hasn't posted an entry yet."""
+    s = await get_settings(uid)
+    ch = channel_meta(s, chat_id)
+    s = effective(s, ch)
+    key = {"user_id": uid, "channel_key": str((ch or {}).get("merge_with") or chat_id)}
+    sess = await db.channel_sessions.find_one(key, {"_id": 0})
+    if not sess or not sess.get("asset"):
+        return {"ok": False, "error": "Сессия не активна: пара ещё не объявлена этим каналом"}
+    minute = msk_now(s).strftime("%H:%M")
+    mkey = msk_now(s).strftime("%Y%m%d") + minute.replace(":", "")
+    if (sess.get("executed") or {}).get(mkey):
+        return {"ok": False, "error": "На эту свечу вход уже исполнен"}
+    sig = {"id": str(uuid.uuid4()), "user_id": uid, "text": "[ручной запуск 1-й сделки сессии]", "channel": ch["title"] if ch else str(chat_id),
+           "channel_id": chat_id, "source": "manual", "received_at": iso(), "status": "parsing", "parsed": None, "note": ""}
+    await db.signals.insert_one(dict(sig))
+    r = await session_trade(uid, sig, sess, key, direction, False, minute, s, ch)
+    return {"ok": True, "status": r.get("status"), "signal_id": sig["id"], "note": r.get("note", "")}
+
+
 def _late_s(s: dict, hhmm) -> float:
     t = msk_now(s)
     if not hhmm:

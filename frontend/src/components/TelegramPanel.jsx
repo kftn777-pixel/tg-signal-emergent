@@ -17,6 +17,7 @@ import { SnapButton } from "@/components/SnapButton";
 import { MultInput } from "@/components/MultInput";
 import { OwnChannelsList } from "@/components/OwnChannelsList";
 import { FocusButton } from "@/components/FocusButton";
+import { SessionStartButton } from "@/components/SessionControls";
 
 function KeysForm({ settings, f, setF }) {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -251,6 +252,7 @@ function ChannelManager({ selected, refresh }) {
             </label>
             <SnapButton c={c} />
             <FocusButton id={c.id} title={c.title} />
+            <SessionStartButton c={c} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
             <Switch data-testid={`tg-channel-real-${c.id}`} checked={c.real !== false} className="scale-75 data-[state=checked]:bg-[#00E676]"

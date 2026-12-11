@@ -514,6 +514,35 @@ async def bot_force_start(u: dict = Depends(get_current_user)):
 
 
 # Signals & trades
+class OverrideIn(BaseModel):
+    chat_id: str
+    action: str = Field(pattern="^(force|cancel)$")
+    direction: Optional[str] = Field(None, pattern="^(call|put)$")
+
+
+@api.post("/bot/plan-override")
+async def bot_plan_override(body: OverrideIn, u: dict = Depends(get_current_user)):
+    """Force (pick direction) or cancel the upcoming plan entry before the 1-s decision window."""
+    r = await engine.plan_override(uid_of(u), body.chat_id, body.action, body.direction)
+    if not r.get("ok"):
+        raise HTTPException(409, r.get("error", "Не удалось изменить вход"))
+    return r
+
+
+class SessionStartIn(BaseModel):
+    chat_id: str
+    direction: str = Field(pattern="^(call|put)$")
+
+
+@api.post("/bot/session-start")
+async def bot_session_start(body: SessionStartIn, u: dict = Depends(get_current_user)):
+    """Manually launch the session's first trade for a channel."""
+    r = await engine.start_session_trade(uid_of(u), body.chat_id, body.direction)
+    if not r.get("ok"):
+        raise HTTPException(409, r.get("error", "Не удалось запустить сделку"))
+    return r
+
+
 @api.post("/signals/test")
 async def signal_test(body: TestSignalIn, u: dict = Depends(get_current_user)):
     return await engine.process_signal(uid_of(u), body.text, None)
