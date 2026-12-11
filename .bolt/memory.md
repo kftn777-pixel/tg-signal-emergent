@@ -7,6 +7,7 @@
 - A dedicated signal-history view exposes the full signal archive beyond the compact feed on the main screen.
 - Additional product surface: «Спецпроект» (SpecialPage) that copies trades from a trader's live stream, with a «Слушать эфир» flow and a journal/log.
 - Deployed on Railway (frontend + backend); user verifies live deployment of updates there.
+- Supports session-mode conditional entry plans: trader gives a plan for the next candle with two outcome branches («если свеча зайдёт — входим в одном направлении, если не зайдёт — в другом»); engine enters the corresponding direction after evaluating the candle result.
 
 ## Brand personality & voice
 
@@ -37,6 +38,12 @@
   - Verified example: «CAD/CHF OTC · Время 08:13 МСК · продажа · экспирация 1 минута · Перекрытие до 3x» → CADCHF, put, entry 08:13, 60s expiry.
 - Lateness rule fix: a signal with a future entry time is NOT discarded as late even if OCR/vision took >20 s; it waits until its scheduled entry time instead of being marked «пропущен».
 - Signal stores entry time as written in the card; no timezone conversion.
+- Session-mode conditional plans (next-candle if/else entries):
+  - Parsing accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже», «входим в покупку/продажу»; time is optional — without time the entry is placed at the close of the trader's next candle automatically, with candle-result evaluation picking branch direction.
+  - «Перекрытие» flag is set only when the trader explicitly says it; the loss branch is no longer auto-tagged as overlap.
+  - Direction token may land in 3rd or 4th capture group of the branch pattern; parser takes whichever group is filled.
+  - Engine has a candle-sync fallback path for voice/video plans so time-less plans still execute.
+  - Old phrasings with explicit time («в 10:30 покупаем») keep working unchanged.
 - Channel memory (chmodel) with corrections; accessible via Telegram section → «ИИ» button per channel; per-signal correction flow feeds the same memory.
 - Alert helper is a standalone module isolated from the dashboard; reused for special-project notifications.
 - Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; disabled copying → journal warning. Chrome requires user gesture for screen capture; fallback is sound + desktop notification + journal message.
@@ -55,3 +62,4 @@
 - Whether pre-granted capture permission persists across sessions for full autostart.
 - Whether user wants local (Samara) time shown in Signals journal — offered, awaiting answer.
 - Exact card layout known only from verified samples; screenshot-based claims unconfirmable.
+- Session-mode conditional plans: parsing and execution logic verified against phrasings from a screenshot and fixed variants, but not yet confirmed against a real live trader message on Railway.
