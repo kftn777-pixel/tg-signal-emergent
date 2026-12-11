@@ -22,6 +22,7 @@ function Rules({ r }) {
         {r.indicators?.length > 0 && <span className="text-sky-400">индикаторы: {r.indicators.join(", ")}</span>}
       </div>
       <div className="text-zinc-300">{r.summary}</div>
+      {r.warnings?.length > 0 && <div data-testid="own-rules-warnings" className="border border-amber-500/30 bg-amber-500/5 p-2 text-amber-200">Часть ТЗ не проверяется по свечам и не блокирует обучение: {r.warnings.join("; ")}</div>}
       <ul className="list-disc pl-4 text-zinc-400">{(r.rules_text || []).map((t) => <li key={t}>{t}</li>)}</ul>
     </div>
   );

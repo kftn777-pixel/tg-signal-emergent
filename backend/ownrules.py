@@ -1,8 +1,8 @@
-"""Reject malformed/unsupported AI rules rather than silently discarding strategy requirements."""
+"""Validate candle conditions used by the own-signals scanner."""
 import math
 from fastapi import HTTPException
 
-TYPES = {"colors", "rsi", "stoch", "stoch_double", "double", "ema_cross", "price_vs_ema", "bb", "body", "wick", "breakout", "level", "trend"}
+TYPES = {"colors", "rsi", "stoch", "stoch_double", "vortex", "double", "ema_cross", "price_vs_ema", "bb", "body", "wick", "breakout", "level", "trend"}
 
 
 def validate_conditions(conds):
@@ -32,6 +32,8 @@ def validate_conditions(conds):
             invalid("неверная сторона условия")
         if "dir" in c and c["dir"] not in ("up", "down"):
             invalid("направление условия должно быть up/down")
+        if t == "vortex" and "dir" not in c:
+            invalid("для Vortex укажите направление пересечения")
         if t in ("body", "wick") and not 0 <= c.get("v", 0.5) <= 1:
             invalid("доля тела/тени должна быть от 0 до 1")
     return conds

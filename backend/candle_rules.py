@@ -54,6 +54,39 @@ def _peaks(v: list, lo: int, hi: int, top: bool = True) -> list:
     return [i for i in r if v[i] >= v[i - 1] and v[i] > v[i + 1]] if top else [i for i in r if v[i] <= v[i - 1] and v[i] < v[i + 1]]
 
 
+def vortex(c: list, n: int = 14) -> tuple:
+    if len(c) <= n:
+        return None, None, None, None
+    plus, minus, tr = [], [], []
+    for i in range(1, len(c)):
+        prev = c[i - 1]
+        x = c[i]
+        tr.append(max(x["high"] - x["low"], abs(x["high"] - prev["close"]), abs(x["low"] - prev["close"])))
+        plus.append(abs(x["high"] - prev["low"]))
+        minus.append(abs(x["low"] - prev["high"]))
+    vp, vm = [], []
+    for i in range(n - 1, len(tr)):
+        total = sum(tr[i - n + 1:i + 1])
+        vp.append(sum(plus[i - n + 1:i + 1]) / total if total else 0.0)
+        vm.append(sum(minus[i - n + 1:i + 1]) / total if total else 0.0)
+    return vp[-1], vm[-1], vp, vm
+
+
+def vortex_cross(c: list, k: dict) -> bool:
+    n = int(k.get("period", 14))
+    within = int(k.get("within", 1))
+    vp, vm, plus, minus = vortex(c, n)
+    if vp is None:
+        return False
+    up = k.get("dir", "up") == "up"
+    start = max(1, len(plus) - within)
+    for i in range(start, len(plus)):
+        crossed = plus[i] > minus[i] and plus[i - 1] <= minus[i - 1] if up else plus[i] < minus[i] and plus[i - 1] >= minus[i - 1]
+        if crossed:
+            return True
+    return False
+
+
 def stoch_double(c: list, k: dict) -> bool:
     """Second hump of %K in the extreme zone (top: both peaks > level, dip between, now turning away)."""
     kk, _ = stoch_kd(c, int(k.get("period", 14)), int(k.get("smooth", 3)), int(k.get("d", 3)))
@@ -136,6 +169,8 @@ def cond_ok(c: list, k: dict) -> bool:
     if t == "stoch":
         kk, dd = stoch_kd(c, int(k.get("period", 14)), int(k.get("smooth", 3)), int(k.get("d", 3)))
         return _cmp((dd if k.get("line") == "d" else kk)[-1], k.get("op", "<"), float(k.get("v", 20)))
+    if t == "vortex":
+        return vortex_cross(c, k)
     if t == "stoch_double":
         return stoch_double(c, k)
     if t == "double":
@@ -215,6 +250,7 @@ def describe(k: dict) -> str:
         "colors": lambda: "свечи подряд: " + " ".join({"green": "🟩", "red": "🟥", "doji": "➕", "any": "·"}.get(s, s) for s in k.get("seq", [])),
         "rsi": lambda: f"RSI({k.get('period', 14)}) {k.get('op')} {k.get('v')}",
         "stoch": lambda: f"Stoch({k.get('period', 14)},{k.get('smooth', 3)},{k.get('d', 3)}) {'%D' if k.get('line') == 'd' else '%K'} {k.get('op')} {k.get('v')}",
+        "vortex": lambda: f"пересечение Vortex {'вверх' if k.get('dir', 'up') == 'up' else 'вниз'} (период {k.get('period', 14)}, за {k.get('within', 1)} св.)",
         "stoch_double": lambda: f"второй горб стохастика {'выше' if k.get('side', 'top') == 'top' else 'ниже'} {k.get('level', 80 if k.get('side', 'top') == 'top' else 20)} и разворот (за {k.get('lookback', 30)} св.)",
         "double": lambda: f"двойная {'вершина' if k.get('side', 'top') == 'top' else 'впадина'} цены (±{k.get('tol_pct', 0.15)}%, за {k.get('lookback', 40)} св.)",
         "ema_cross": lambda: f"EMA{k.get('fast')} пересекла EMA{k.get('slow')} {'вверх' if k.get('dir') == 'up' else 'вниз'} (за {k.get('within', 1)} св.)",
