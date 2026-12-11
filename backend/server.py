@@ -141,6 +141,18 @@ class ToggleIn(BaseModel):
     enabled: bool
 
 
+class BlockBypassIn(BaseModel):
+    all: Optional[bool] = None
+    focus: Optional[bool] = None
+    channel_pause: Optional[bool] = None
+    schedule: Optional[bool] = None
+    loss_streak: Optional[bool] = None
+    daily_limits: Optional[bool] = None
+    volatility: Optional[bool] = None
+    red_zone: Optional[bool] = None
+    snapshot: Optional[bool] = None
+
+
 class AccountIn(BaseModel):
     account: str
 
@@ -198,7 +210,7 @@ async def status(u: dict = Depends(get_current_user)):
         "pocket": {"connected": po.connected, "connecting": po.connecting, "account": po.account or s["po_account"],
                    "is_demo": po.is_demo, "balance": bal, "error": po.error},
         "auto_trade": s["auto_trade"], "strategy": s["strategy"], "user": public_user(u),
-        "loss_block": engine.block_active(s), "daily_block": await engine.daily_guard(uid, s), "limits_reset_at": s.get("limits_reset_at"), "ssid_health": __import__("watch").ssid_view(s), "trade_channels": [{"id": str(c["id"]), "title": c.get("title")} for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", [])],
+        "loss_block": engine.block_active(s), "daily_block": await engine.daily_guard(uid, s), "trade_bypass": {**{k: False for k in engine.BYPASS_KEYS}, **(s.get("trade_bypass") or {})}, "limits_reset_at": s.get("limits_reset_at"), "ssid_health": __import__("watch").ssid_view(s), "trade_channels": [{"id": str(c["id"]), "title": c.get("title")} for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", [])],
     }
 
 
@@ -520,6 +532,19 @@ async def bot_unlock(body: UnlockIn, u: dict = Depends(get_current_user)):
 async def bot_toggle(body: ToggleIn, u: dict = Depends(get_current_user)):
     await update_settings(uid_of(u), {"auto_trade": body.enabled})
     return {"auto_trade": body.enabled}
+
+
+@api.put("/bot/block-bypasses")
+async def block_bypasses(body: BlockBypassIn, u: dict = Depends(get_current_user)):
+    uid = uid_of(u)
+    current = {**{k: False for k in engine.BYPASS_KEYS}, **(await get_settings(uid)).get("trade_bypass", {})}
+    fields = body.model_dump(exclude_none=True)
+    if "all" in fields:
+        current.update({k: fields["all"] for k in engine.BYPASS_KEYS})
+    current.update({k: bool(v) for k, v in fields.items() if k in engine.BYPASS_KEYS})
+    await update_settings(uid, {"trade_bypass": current})
+    await elog.event(uid, "pocket", "warn" if any(current.values()) else "info", "Настройки блокировок входящих сделок изменены", ", ".join(k for k, v in current.items() if v) or "все блокировки включены")
+    return {"trade_bypass": current, "all": engine.all_bypasses({"trade_bypass": current})}
 
 
 @api.post("/bot/force-start")

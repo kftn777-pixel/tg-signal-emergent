@@ -55,6 +55,7 @@ DEFAULT_SETTINGS = {
     "loss_block_hours": 24,
     "loss_block": None,
     "streak_since": {},
+    "trade_bypass": {"focus": False, "channel_pause": False, "schedule": False, "loss_streak": False, "daily_limits": False, "volatility": False, "red_zone": False, "snapshot": False},
     "signal_tz": "Europe/Moscow",
     "virtual_start_balance": 50000.0,
     "virtual_payout": 85,

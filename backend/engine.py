@@ -17,6 +17,16 @@ import volatility
 
 log = logging.getLogger("engine")
 
+BYPASS_KEYS = ("focus", "channel_pause", "schedule", "loss_streak", "daily_limits", "volatility", "red_zone", "snapshot")
+
+
+def bypass(s: dict, key: str) -> bool:
+    return bool((s.get("trade_bypass") or {}).get(key))
+
+
+def all_bypasses(s: dict) -> bool:
+    return all(bypass(s, key) for key in BYPASS_KEYS)
+
 
 def calc_amount(strategy: str, s: dict, balance: float, mg_step: int) -> float:
     if strategy in ("fixed", "fixed_martingale"):
@@ -146,9 +156,9 @@ async def attach_report(uid: str, sig: dict, rep: dict, s: dict):
 
 
 async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, extra: dict = None) -> dict:
-    if await __import__("focus").blocks(uid, chat_id):
-        return {"status": "ignored", "channel_id": chat_id, "note": "Фокус на другом канале — сигнал не принимается"}
     s = await get_settings(uid)
+    if not bypass(s, "focus") and await __import__("focus").blocks(uid, chat_id):
+        return {"status": "ignored", "channel_id": chat_id, "note": "Фокус на другом канале — сигнал не принимается"}
     ch = channel_meta(s, chat_id)
     s = effective(s, ch)
     title = ch["title"] if ch else ("Ручной тест" if chat_id is None else str(chat_id))
@@ -711,9 +721,9 @@ CROSS_DEDUPE = 8
 
 
 async def process_voice(uid: str, cid: str, det: dict, ts: float, transcript: str, force: bool = False, origin: str = "voice", more: dict = None) -> list:
-    if await __import__("focus").blocks(uid, cid):
-        return []
     s = await get_settings(uid)
+    if not bypass(s, "focus") and await __import__("focus").blocks(uid, cid):
+        return []
     ch = channel_meta(s, cid)
     if not ch or not (ch.get(origin) or force):
         return []
@@ -803,11 +813,11 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         await db.signals.update_one({"id": sig_id}, {"$set": {"prep": confirmed}})
     ctx = {"uid": uid, "sig_id": sig_id, "channel_id": ch["id"] if ch else None, "ch": ch,
            "trader_ts": sg.get("trader_ts"), "screen_open": sg.get("screen_open"),
-           "channel": ch["title"] if ch else "Ручной тест", "real_enabled": (ch.get("real", True) if ch else True) and not sg.get("own_virtual_only"),
+           "channel": ch["title"] if ch else "Ручной тест", "real_enabled": ((ch.get("real", True) if ch else True) or bypass(s, "channel_pause")) and not sg.get("own_virtual_only"),
            "mult": float(ch.get("mult", 1.0)) if ch else 1.0,
            "vol_task": asyncio.create_task(volatility.indicators(po_for(uid), p["po_asset"], p["asset"]))}
     z = None
-    if s.get("red_skip", True):
+    if s.get("red_skip", True) and not bypass(s, "red_zone"):
         z = await tag_vol(uid, sig_id, ctx, p, s)
     else:
         asyncio.create_task(tag_vol(uid, sig_id, ctx, p, s))
@@ -1036,7 +1046,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
         return "Pocket Option: автоторговля выключена"
     if not ctx["real_enabled"]:
         return "Pocket Option: ставки для этого канала выключены"
-    if ctx["ch"]:
+    if ctx["ch"] and not bypass(s, "schedule"):
         from journal import schedule_block
         block = await schedule_block(uid, ctx["ch"], s)
         if block:
@@ -1050,13 +1060,13 @@ async def run_real(ctx: dict, p: dict, s: dict):
         return f"Pocket Option: счёт «{acc['name']}» не подключен — {po.error or 'проверьте SSID'}" if acc else "Pocket Option: не подключен"
     await check_streak(uid, ctx["ch"], s)
     blk = block_active(await get_settings(uid))
-    if blk and str(ctx["channel_id"]) not in blk.get("unlocked", []):
+    if blk and not bypass(s, "loss_streak") and str(ctx["channel_id"]) not in blk.get("unlocked", []):
         return f"Pocket Option: все каналы на паузе ({blk['n']} проигрышей подряд в «{blk['title']}») — разблокировка кнопкой или через {blk['hours']:g} ч"
-    guard = await daily_guard(uid, s, acc["id"] if acc else None) or await channel_guard(uid, ctx["channel_id"], s, await po.balance(), manual(s, ctx["ch"]))
+    guard = None if bypass(s, "daily_limits") else await daily_guard(uid, s, acc["id"] if acc else None) or await channel_guard(uid, ctx["channel_id"], s, await po.balance(), manual(s, ctx["ch"]))
     if guard:
         return f"Pocket Option: {guard}"
     vb = None
-    if s.get("vol_filter"):
+    if s.get("vol_filter") and not bypass(s, "volatility"):
         ctx["vol"] = await _vol_until(ctx, p)
         vb = volatility.blocked_by(await volatility.threshold(uid, p["po_asset"], ctx["channel_id"], s["strategy"]), ctx["vol"])
     if vb:
@@ -1068,7 +1078,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if not await gate_branch(p):
         return "Pocket Option: ветка плана не сработала"
     ch = ctx.get("ch")
-    if ch and ch.get("snap_guard") and not p.get("gate_id"):
+    if ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
         g = await snap_check(uid, ch, p)
         if g:
             await set_signal(ctx["sig_id"], snap=g)

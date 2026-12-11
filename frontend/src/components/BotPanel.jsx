@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Save, Zap } from "lucide-react";
+import { Bot, Info, Save, Zap } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, call, STRATEGY_LABELS } from "@/lib/api";
 import { Panel, Field, inputCls, btnPrimary } from "@/components/kit";
@@ -36,6 +37,61 @@ function PriorityBox({ f, set }) {
       </div>
       {man && <Num k="manual_stop_losses" label="Стоп канала после N проигрышей подряд (0 — нет)" f={f} set={set} />}
       <p className="text-[10px] text-zinc-500">Свой приоритет можно задать каналу в его строке (Telegram и YouTube). Не забудьте «Сохранить».</p>
+    </div>
+  );
+}
+
+const BYPASSES = [
+  ["focus", "Фокус на другом канале", "Сигналы принимаются от всех каналов, а не только от того, что в фокусе"],
+  ["channel_pause", "Пауза канала", "Каналы, выключенные вручную или автоматически после неудач, продолжают торговать"],
+  ["schedule", "Расписание канала", "Сделки совершаются и вне разрешённых каналу часов"],
+  ["loss_streak", "Пауза после серии проигрышей", "Торговля продолжается, несмотря на блокировку после серии проигрышей"],
+  ["daily_limits", "Дневные лимиты", "Не действуют лимиты сделок в день и убытка в день"],
+  ["volatility", "Фильтр волатильности", "Сделки размещаются даже при высокой волатильности"],
+  ["red_zone", "Пропуск красной зоны", "Сигналы исполняются и в опасной зоне графика"],
+  ["snapshot", "Снимок графика", "Не проверяется вероятность входа по снимку графика канала"],
+];
+
+function BlockBypass({ status, refresh }) {
+  const cur = status?.trade_bypass || {};
+  const anyOn = BYPASSES.some(([k]) => cur[k]);
+  const setOne = async (k, v) => {
+    await call(() => api.put("/bot/block-bypasses", { [k]: v }), v ? "Блокировка отключена" : "Блокировка снова включена");
+    refresh();
+  };
+  const setAll = async (v) => {
+    await call(() => api.put("/bot/block-bypasses", { all: v }), v ? "Все блокировки входящих сигналов отключены" : "Все блокировки входящих сигналов включены");
+    refresh();
+  };
+  return (
+    <div data-testid="block-bypass" className={`flex items-center justify-between border p-2 ${anyOn ? "border-amber-500/50 bg-amber-500/5" : "border-zinc-800"}`}>
+      <div className="min-w-0 pr-2">
+        <div className="text-sm font-semibold">Отключение блокировок сигналов</div>
+        <div className={`text-[11px] ${anyOn ? "text-amber-400" : "text-zinc-400"}`}>{anyOn
+          ? `Отключено блокировок: ${BYPASSES.filter(([k]) => cur[k]).length} из ${BYPASSES.length} — список внутри`
+          : "Все блокировки входящих сигналов активны"}</div>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button data-testid="block-bypass-info" title="Какие блокировки отключены" className="h-8 w-8 rounded-sm border border-zinc-800 bg-transparent p-0 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"><Info size={15} /></Button>
+          </PopoverTrigger>
+          <PopoverContent side="left" align="start" className="w-80 rounded-sm border-zinc-800 bg-zinc-950 p-3">
+            <div className="text-sm font-semibold">Какие блокировки отключены</div>
+            <p className="text-[11px] text-zinc-400 mt-1">Тумблер включает/выключает каждую блокировку отдельно. Сами лимиты, расписания и настройки каналов не меняются — блокировка возвращается, как только вы её включите здесь.</p>
+            {BYPASSES.map(([k, label, desc]) => (
+              <div key={k} className="flex items-start justify-between gap-2 py-2 border-t border-zinc-800 mt-2 first:mt-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium">{label}</div>
+                  <div className="text-[10px] text-zinc-500">{desc}</div>
+                </div>
+                <Switch data-testid={`block-bypass-${k}`} checked={!!cur[k]} onCheckedChange={(v) => setOne(k, v)} className="scale-75 shrink-0 data-[state=checked]:bg-amber-500" />
+              </div>
+            ))}
+          </PopoverContent>
+        </Popover>
+        <Switch data-testid="block-bypass-all" checked={anyOn} onCheckedChange={setAll} className="data-[state=checked]:bg-amber-500" />
+      </div>
     </div>
   );
 }
@@ -114,6 +170,7 @@ export default function BotPanel({ status, settings, refresh }) {
           </div>
         </div>
         <LossBlockInfo block={status?.loss_block} channels={status?.trade_channels} refresh={refresh} />
+        <BlockBypass status={status} refresh={refresh} />
         <ForceStart refresh={refresh} />
         <DailyReset status={status} refresh={refresh} />
         <RecoveryButton refresh={refresh} />
