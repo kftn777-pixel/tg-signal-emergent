@@ -37,17 +37,13 @@
   - "Перекрытие до 3x" is an overlap limit, NOT a separate overlap command; "Время" is the scheduled entry time (stored as written, no timezone conversion).
   - Deterministic card result takes precedence over trained channel memory.
   - Pair matching tolerates OCR lowercase (e.g. `chfnok otc` → `CHFNOK OTC`).
-- Lateness rules (updated after "не проходит" report on image+caption messages):
-  - Lateness measured only from message publication in Telegram to start of processing — own AI-processing time is excluded from the delay calculation.
-  - Image messages: lateness limit raised to 3 minutes (was 20 s, which AI vision reading of 30–90 s almost always exceeded).
-  - Retry AI vision requests run in parallel, not sequentially.
-  - AI reading time measured and stored in signal (`image_ai_seconds` etc.).
-- Image+caption handling:
-  - Every Telegram image is sent to the vision model together with its text caption in a single request (original Telegram photo at best quality — NOT a browser screenshot).
-  - Caption is taken from both Telethon message fields for reliability; caption no longer mis-flagged as a report before vision parsing.
-  - Ambiguous vision results are not discarded; image-derived direction used as fallback.
-  - Weak/ambiguous vision answers trigger per-image retries with intensified "read the text" instruction.
-  - Trace info logged per signal: image sent to AI y/n, caption present y/n, retry done, reading duration.
+- Lateness rules: delay measured only from Telegram publication to start of processing (own AI time excluded); image messages limit raised to 3 minutes; AI vision retries run in parallel; reading time stored in signal (`image_ai_seconds` etc.).
+- Image+caption handling: every image sent to vision model with its caption in a single request (original Telegram photo, not screenshot); caption taken from both Telethon fields; ambiguous vision results not discarded (image direction as fallback); weak answers trigger retries with intensified instruction; per-signal trace info logged.
+- Stake sizing strategy modes: standalone «Мартингейл» existed before; new combined modes:
+  - «% от баланса + Мартингейл» — base stake = percentage of current balance, multiplied on loss.
+  - «Фикс. + Мартингейл» — base = fixed amount, multiplied on loss.
+  - Base amount comes from the fixed/percent setting, then martingale multiplier and max steps apply; reset to base after a win; works for real and virtual (demo) trades; combined mode keys whitelisted server-side; labels shown in stats and history.
+  - Martingale step persistence for real trades fixed so the next entry after a loss actually uses the increased stake.
 - Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» set only when explicitly said; direction token may land in 3rd or 4th capture group.
   - Timing: candle result evaluated 1 s before close, trade placed instantly on next candle; price queries capped at 0.4 s; stake unblocked before status DB writes.
 - Manual overrides: backend endpoints for force (explicit direction) and cancel; force unblocks stake first; both only until the 1-second window opens.
@@ -65,5 +61,5 @@
 - Whether all Good Trade card variants (other expiries, layouts, languages) are covered — only the one-minute sample format is verified.
 - Whether vision transcription of image-only posts reliably extracts all table fields.
 - New image+caption combined-parsing flow with updated lateness rules not yet verified live on real Telegram traffic; Railway deployment and a real test message with image+caption required, then check «История сигналов» trace info.
-- Per-signal correction UI and per-channel rules feature not yet verified live (build/compile checks only).
-- Updated «1-я сделка» dialog not yet verified live on a real channel.
+- Per-signal correction UI, per-channel rules, and updated «1-я сделка» dialog not yet verified live (build/compile checks only).
+- Combined martingale modes verified via backend compile + interface checks only; behavior not yet observed in live trades on Railway.
