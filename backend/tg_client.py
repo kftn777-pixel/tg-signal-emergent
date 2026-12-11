@@ -253,6 +253,12 @@ class TelegramManager:
             return
         message = event.message
         if not event.raw_text and not has_media(message):
+            # Diagnose "invisible" posts (tables/rich content): log what arrived, before any filtering.
+            markup = bool(getattr(message, "reply_markup", None))
+            media = getattr(message, "media", None)
+            preview = bool(getattr(media, "webpage", None))
+            await self._ev("warn", "Пост канала без текста и медиа пропущен — проверьте, как канал присылает сигналы",
+                           f"id={message.id} buttons={markup} preview={preview}")
             return
         group = getattr(message, "grouped_id", None)
         album_key = (event.chat_id, group)
