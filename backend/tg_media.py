@@ -122,16 +122,29 @@ async def transcribe_audio(data: bytes) -> str:
 # ── Media classification ───────────────────────────────────────────────────────
 
 def _mime(msg) -> str:
-    doc = getattr(msg, "document", None)
+    doc = getattr(msg, "document", None) or (msg if getattr(msg, "mime_type", None) else None)
     return str(getattr(doc, "mime_type", "") or getattr(getattr(msg, "sticker", None), "mime_type", "") or "")
 
 
+def _webpage(msg):
+    return getattr(getattr(msg, "media", None), "webpage", None)
+
+
+def _webpage_media(msg):
+    page = _webpage(msg)
+    return (getattr(page, "photo", None) or getattr(page, "document", None)) if page else None
+
+
+def is_web_preview(msg) -> bool:
+    return bool(_webpage(msg))
+
+
 def is_photo(msg) -> bool:
-    return bool(getattr(msg, "photo", None))
+    return bool(getattr(msg, "photo", None) or getattr(msg, "sizes", None))
 
 
 def is_image_doc(msg) -> bool:
-    doc = getattr(msg, "document", None)
+    doc = getattr(msg, "document", None) or (msg if getattr(msg, "mime_type", None) else None)
     return bool(doc and _mime(msg).startswith("image/"))
 
 
@@ -161,6 +174,11 @@ def is_audio(msg) -> bool:
 
 def classify(msg) -> str:
     """'visual' | 'audio' | 'other' | None"""
+    if is_web_preview(msg):
+        target = _webpage_media(msg)
+        if target and (is_photo(target) or _mime(target).startswith(("image/", "video/"))):
+            return "visual"
+        return "other"
     if is_photo(msg) or is_image_doc(msg):
         return "visual"
     if is_sticker(msg):
@@ -194,6 +212,11 @@ async def to_image_bytes(data: bytes, msg) -> bytes:
     # Static images / stickers that PIL can open directly
     if is_photo(msg) or is_image_doc(msg):
         return data
+    if is_web_preview(msg):
+        target = _webpage_media(msg)
+        if target and (is_photo(target) or _mime(target).startswith("image/")):
+            return data
+        return await extract_frame(data)
     if is_sticker(msg):
         # TGS (animated Lottie, gzipped JSON) → ffmpeg can't handle, try lottie render
         if mime == "application/x-tgsticker":
@@ -280,13 +303,22 @@ async def deliver(manager, messages, chat_id):
     if not claim.upserted_id:
         return
 
-    caption = "\n".join(m.raw_text or "" for m in messages).strip()
+    caption_parts = []
+    for m in messages:
+        if m.raw_text:
+            caption_parts.append(m.raw_text)
+        page = _webpage(m)
+        if page:
+            page_text = "\n".join(str(getattr(page, key, "") or "") for key in ("title", "description"))
+            if page_text.strip():
+                caption_parts.append(page_text)
+    caption = "\n".join(caption_parts).strip()
     extra = {"tg_message_ids": ids}
     text = caption
 
     # ── Classify media ──
     visuals = [m for m in messages if classify(m) == "visual"]
-    audios = [m for m in messages if classify(m) == "audio"]
+    audios = [m for m in messages if classify(m) == "audio" or is_video(m) or is_video_note(m)]
     others = [m for m in messages if classify(m) == "other"]
 
     # ── Process audio (voice / audio files) → transcription ──
@@ -319,7 +351,7 @@ async def deliver(manager, messages, chat_id):
 
     # ── Process visual media (photos/stickers/gif/video/video_note) → GPT vision ──
     if visuals:
-        kind_counts = {"photo": 0, "sticker": 0, "gif": 0, "video": 0, "video_note": 0}
+        kind_counts = {"photo": 0, "sticker": 0, "gif": 0, "video": 0, "video_note": 0, "webpage": 0}
         for m in visuals:
             if is_photo(m) or is_image_doc(m):
                 kind_counts["photo"] += 1
@@ -331,6 +363,8 @@ async def deliver(manager, messages, chat_id):
                 kind_counts["video_note"] += 1
             elif is_video(m):
                 kind_counts["video"] += 1
+            elif is_web_preview(m):
+                kind_counts["webpage"] += 1
         kinds_str = ", ".join(f"{k}:{v}" for k, v in kind_counts.items() if v)
         extra.update(image_count=len(visuals), image_status="read", image_kinds=kinds_str)
         try:
@@ -341,7 +375,8 @@ async def deliver(manager, messages, chat_id):
                 size = getattr(getattr(m, "file", None), "size", 0) or 0
                 if size > 50 * 1024 * 1024:
                     raise ValueError("Медиа больше 50 МБ")
-                data = await asyncio.wait_for(manager.client.download_media(m, file=bytes), 30)
+                target = _webpage_media(m) or m
+                data = await asyncio.wait_for(manager.client.download_media(target, file=bytes), 30)
                 if not data:
                     raise ValueError("Telegram не передал медиа")
                 img = await to_image_bytes(data, m)
@@ -378,10 +413,24 @@ async def deliver(manager, messages, chat_id):
                          image_error=f"Ошибка чтения медиа ({kinds_str}): {err_msg}")
             extra["image_error_type"] = type(e).__name__
 
-    # ── Note other documents ──
+    # ── Read text documents and keep other files visible in the signal text ──
     if others:
         doc_types = [_mime(m) or "unknown" for m in others]
         extra["other_docs"] = doc_types[:5]
+        text_files = []
+        for m in others:
+            mime = _mime(m)
+            if not (mime.startswith("text/") or mime in ("application/json", "application/xml")):
+                continue
+            try:
+                data = await asyncio.wait_for(manager.client.download_media(m, file=bytes), 30)
+                if data:
+                    text_files.append(data[:100000].decode("utf-8", errors="replace"))
+            except Exception as e:
+                log.warning("Text document read failed for %s: %s", chat_id, type(e).__name__)
+        if text_files:
+            extra["file_text"] = "\n".join(text_files)[:4000]
+            text = "\n".join(x for x in (text, extra["file_text"]) if x)
 
     captured = messages[0].date.timestamp() if getattr(messages[0], "date", None) else None
     await manager.on_message(text or "[Медиа]", chat_id, captured_at=captured, extra=extra)

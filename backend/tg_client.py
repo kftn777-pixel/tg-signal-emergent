@@ -249,7 +249,7 @@ class TelegramManager:
 
     async def _handler(self, event) -> None:
         from tg_media import deliver, has_media
-        if event.chat_id not in self.channels or not self.on_message:
+        if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels) or not self.on_message:
             return
         message = event.message
         if not event.raw_text and not has_media(message):

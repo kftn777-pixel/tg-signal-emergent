@@ -37,6 +37,18 @@ def next_mg_step(step: int, result: str, max_steps: int) -> int:
     return step
 
 
+def entry_is_pending(entry_time: str | None, tz: str) -> bool:
+    if not entry_time:
+        return False
+    try:
+        hh, mm = [int(x) for x in str(entry_time).split(":")[:2]]
+    except ValueError:
+        return False
+    local_now = datetime.now(ZoneInfo(tz))
+    target = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return (target - local_now).total_seconds() > 0
+
+
 def outcome(direction: str, open_p: float, close_p: float) -> str:
     if close_p == open_p:
         return "draw"
@@ -164,7 +176,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
     max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else MAX_DELAY
-    if sp and sp["type"] == "open" and captured_at and now().timestamp() - captured_at > max_delay:
+    if sp and sp["type"] == "open" and captured_at and now().timestamp() - captured_at > max_delay and not entry_is_pending(sp.get("time"), s["signal_tz"]):
         note = f"Опоздание {int(now().timestamp() - captured_at)} сек (> {max_delay}) — пропущено"
         await set_signal(sig["id"], status="skipped", parsed={"is_signal": False, "session": sp}, note=note)
         return {**sig, "status": "skipped", "note": note}
@@ -209,7 +221,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
 
     if captured_at and (parsed.get("is_overlap") or parsed.get("is_signal")):
         delay = now().timestamp() - captured_at
-        if delay > max_delay:
+        if delay > max_delay and not entry_is_pending(parsed.get("entry_time"), s["signal_tz"]):
             note = f"Опоздание {int(delay)} сек (> {max_delay}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed=parsed, note=note)
             return {**sig, "status": "skipped", "note": note}
