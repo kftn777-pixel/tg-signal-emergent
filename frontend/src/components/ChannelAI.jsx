@@ -73,6 +73,43 @@ function Fixes({ cid, d, reload }) {
   );
 }
 
+export function SignalFix({ s, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [txt, setTxt] = useState(s.fix || "");
+  const [saved, setSaved] = useState(null);
+  const [busy, setBusy] = useState(false);
+  if (!s.channel_id) return null;
+  const save = async () => {
+    setBusy(true);
+    const r = await call(() => api.post(`/chmodel/${encodeURIComponent(s.channel_id)}/fix`, { signal_id: s.id, comment: txt }), "Исправление запомнено — ИИ будет так понимать этот канал");
+    setBusy(false);
+    if (r) { setSaved(r.recheck); setOpen(false); onSaved?.(); }
+  };
+  return (
+    <div data-testid={`signal-fix-${s.id}`} className="mt-1 flex flex-col gap-1">
+      {(s.fix || saved) && (
+        <p className="text-[10px] font-mono text-sky-400" data-testid={`signal-fix-info-${s.id}`}>
+          {s.fix ? `Исправлено: «${s.fix}»` : "ИИ исправлен"}{saved ? ` · теперь понимает: ${fmtParsed(saved)}` : ""}
+        </p>
+      )}
+      {!open && (
+        <button type="button" data-testid={`signal-fix-btn-${s.id}`} onClick={() => setOpen(true)}
+          className="self-start text-[10px] font-mono text-zinc-500 hover:text-white border border-zinc-800 px-1.5 h-5 flex items-center gap-1">
+          ✎ ИИ понял неверно? Исправить
+        </button>
+      )}
+      {open && (
+        <div className="flex gap-1">
+          <Input data-testid={`signal-fix-input-${s.id}`} className={`${inputCls} h-7 text-[11px]`} value={txt} onChange={(e) => setTxt(e.target.value)} autoFocus
+            placeholder="как правильно: «EURUSD OTC вниз 1 мин» или «это отчёт, не сигнал»" />
+          <Button data-testid={`signal-fix-save-${s.id}`} disabled={busy || txt.trim().length < 2} onClick={save} className={`${btnGhost} h-7`}>{busy ? "..." : "Запомнить"}</Button>
+          <Button variant="ghost" onClick={() => setOpen(false)} className="h-7 px-2 text-[11px] text-zinc-500">Отмена</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ChannelAI({ c }) {
   const [d, setD] = useState(null);
   const [busy, setBusy] = useState(false);

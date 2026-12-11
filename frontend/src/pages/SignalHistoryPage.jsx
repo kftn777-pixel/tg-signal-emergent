@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import TopBar from "@/components/TopBar";
 import { Panel, btnGhost, inputCls } from "@/components/kit";
 import { api, errMsg, fmtDate } from "@/lib/api";
+import { SignalFix } from "@/components/ChannelAI";
 import { toast } from "sonner";
 
 const PAGE = 50;
@@ -44,6 +45,7 @@ function HistoryRow({ s }) {
       </div>
       <p data-no-i18n className="text-[11px] text-zinc-400 mt-1 whitespace-pre-line">{s.text}</p>
       {s.note && <p className="text-[11px] text-zinc-500 mt-0.5 font-mono">{s.note}</p>}
+      <SignalFix s={s} />
     </div>
   );
 }
