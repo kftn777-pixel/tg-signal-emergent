@@ -32,11 +32,11 @@
 - Telegram panel: «Резервный бот (дублирование прослушивания)» block for token setup (token never displayed); per-channel toggle «дубль ботом».
 - Strategy rules screen shows unverifiable-from-candles conditions as non-blocking warnings.
 - «Свои сигналы» settings: timeframe selectors incl. second-based (S5/S10/S15/S30), setup-check interval in seconds (0–3600, 0 = постоянная проверка). WR filter block («WR по истории») has «Обновление списка успешных, сек» field with suggested default 3600 (range 0–86400, 0 = off).
-- Auto-refresh of best pairs (24/7 scan): explicit on/off toggle; manual interval field 0–86400 s; «apply AI recommendation» button plus explanation of why that period was chosen. Toggle off = current pair list kept, no new history checks; enabling with 0 interval substitutes the recommended period.
+- Auto-refresh of best pairs (24/7 scan): toggle «Автоматически обновлять список лучших пар» placed directly in the «Проверка на истории» block (originally hidden inside «WR по истории», user requested moving it out); manual interval field 0–86400 s; yellow highlight of recommended value; «apply AI recommendation» button plus explanation of why that period was chosen. Toggle off = current pair list kept, no new history checks; enabling with 0 interval substitutes the recommended period.
 - Cards surface per-signal diagnostic text, e.g. «Идёт проверка на истории — ожидайте 5–15 мин», «Pocket Option не подключён», «отсеяно по WR».
 - Bot-management panel: bypass toggle placed directly under the autotrading switch and quick-launch button; yellow highlight row signals active bypasses.
 - Schedule editor window «Расписание»: modes «Всегда» / «Авто» / «Только выбранные интервалы»; multiple intervals via «Добавить интервал»; «Количество» field (default 5); selected weekdays green, AI-recommended days yellow; footer shows whether bot is trading now and why not; «Заполнить рекомендациями» applies suggestions in one click.
-- Unified AI-recommendation pattern (yellow hints, shared component in kit.jsx): 
+- Unified AI-recommendation pattern (yellow hints, shared component in kit.jsx):
   - Bot control panel: hint next to «Экспирация по умолч.» showing best expiry by profit (e.g. «1 мин — максимальная прибыль +85$ по 13 сделкам за 30 дней») with «Применить рекомендацию ИИ» button; list of best trading hours under notification clock.
   - «Свои сигналы» setup-check interval: hint recommending 30–60 s to avoid missed 24/7 entries.
   - Hints hidden (not misleading) when insufficient trade history exists.
@@ -54,5 +54,4 @@
 - «1-я сделка»: empty pair → session's announced pair; unknown pair switches session; empty time → immediate; direction mandatory; duplicate-guard per minute.
 - Channel memory (chmodel) with corrections via «ИИ» button; per-signal corrections feed same memory; per-channel rules top priority, applied immediately without restart.
 - Alert helper is a standalone module, reused for special-project notifications.
-- Special-project autostart: backend "is live" check per link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback = sound + desktop notification + journal.
-- Backend signals endpoint supports paging, status filter…
+- Special-project autostart: backend "is live" check per …
