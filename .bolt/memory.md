@@ -34,15 +34,15 @@
 ## Decisions, constraints & rationale
 
 - Telegram ingestion uses Telethon (user session), not Bot API.
+- Planned reliability addition (not yet implemented): a parallel Bot API backup listener for the same channels, forwarding missed messages into the same signal pipeline; dedupe by message before processing so Telethon-received messages drop Bot API copies and vice versa. Requires adding the bot as a channel admin with read access and a separate bot token (to be stored securely, not in code/memory).
 - Channel ID normalization: string vs numeric Telegram IDs matched type-insensitively.
 - Good Trade card format parsed deterministically (Russian: покупка/продажа, "Время", "Перекрытие до 3x"):
   - "Перекрытие до 3x" is an overlap limit, NOT a separate overlap command; "Время" is the scheduled entry time (stored as written, no timezone conversion).
   - Deterministic card result takes precedence over trained channel memory.
-  - Pair matching tolerates OCR lowercase (e.g. `chfnok otc` → `CHFNOK OTC`).
+  - Pair matching tolerates OCR lowercase.
 - Lateness rules: delay measured only from Telegram publication to start of processing (own AI time excluded); image messages limit raised to 3 minutes; AI vision retries run in parallel; reading time stored in signal (`image_ai_seconds` etc.).
 - Image+caption handling: every image sent to vision model with its caption in a single request (original Telegram photo, not screenshot); caption taken from both Telethon fields; ambiguous vision results not discarded (image direction as fallback); weak answers trigger retries with intensified instruction; per-signal trace info logged.
-- Stake sizing strategy modes: standalone «Мартингейл» existed before; combined modes «% от баланса + Мартингейл» and «Фикс. + Мартингейл» (base stake multiplied on loss, reset after win; works for real and virtual trades; combined mode keys whitelisted server-side; labels shown in stats and history).
-  - Martingale step persistence for real trades fixed so the next entry after a loss actually uses the increased stake.
+- Stake sizing strategy modes: standalone «Мартингейл»; combined modes «% от баланса + Мартингейл» and «Фикс. + Мартингейл» (base stake multiplied on loss, reset after win; real and virtual trades; combined keys whitelisted server-side; labels in stats and history). Martingale step persistence for real trades fixed so the next entry after a loss uses the increased stake.
 - Session-mode conditional plans: parser accepts «свеча», «позиция», bare «если зайдёт / не зайдёт», directions «вверх/вниз/выше/ниже»; time optional — entry at close of trader's next candle; «Перекрытие» set only when explicitly said; direction token may land in 3rd or 4th capture group.
   - Timing: candle result evaluated 1 s before close, trade placed instantly on next candle; price queries capped at 0.4 s; stake unblocked before status DB writes.
 - Manual overrides: backend endpoints for force (explicit direction) and cancel; force unblocks stake first; both only until the 1-second window opens.
@@ -52,11 +52,12 @@
 - Alert helper is a standalone module; reused for special-project notifications.
 - Special-project autostart: backend "is live stream on" check per project link; frontend polls every 30 s; Chrome requires user gesture for screen capture; fallback is sound + desktop notification + journal message.
 - Backend signals endpoint supports paging, status filtering, text search.
-- «Свои сигналы» image storage: was external Emergent storage (`storage.put_object` → integrations.emergentagent.com); external service outages broke upload → no rules → scan cycle skipped signals without rules. Fixed: images fall back to storage in own MongoDB on external failure; reads try external first, then DB; deletion cleans both; training tolerates unreadable images (skips them, trains on the rest + strategy text).
+- «Свои сигналы» image storage: fallback to own MongoDB when external Emergent storage fails; reads try external first, then DB; deletion cleans both; training tolerates unreadable images.
 - Scan cycle issues signals only for signals that have rules; training runs even if some images are unreadable.
-- Own-signals rule validation: strategy composition previously instructed the AI to return `unsupported` for conditions the scanner couldn't check, producing blocking errors (user mistook them for Pocket Option restrictions). Fixed: unsupported conditions no longer block rule composition; they surface as warnings in the rules UI.
-  - Vortex indicator added as a genuinely candle-computed condition (period, crossovers, direction checks).
-- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser smoke tests; Pillow/`pymongo` imports isolated from tests; `date-fns` legacy peer resolution; full frontend builds may time out; storage calls wrapped in `to_thread` (no bare sync calls).
+- Own-signals rule validation: unsupported conditions no longer block rule composition; they surface as warnings in the rules UI. Vortex indicator added as a genuinely candle-computed condition.
+- Environment constraints: `python3` only; no test runner — esbuild JSX check + compile checks + isolated parser smoke tests; Pillow/`pymongo` imports isolated from tests; `date-fns` legacy peer resolution; full frontend builds may time out; storage calls wrapped in `to_thread`.
 - Diagnostic workflow for missing signals: check journal for what the copier passed to the model BEFORE testing GPT/model behavior.
 
-#…
+## Open questions & assumptions
+
+- Backup Bot API listener: can the user's bot be added as an admin with read access to the target channels? Token handling and exact dedupe key (message I…
