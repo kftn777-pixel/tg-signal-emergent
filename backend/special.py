@@ -1,4 +1,5 @@
 """Спецпроекты: dedicated high-speed copiers (screen → Pocket Option) with their own PO connection and own ledger."""
+from llm_cfg import stt_key
 import asyncio
 import logging
 import os
@@ -550,7 +551,7 @@ async def audio(pid: str, file: UploadFile = File(...), lang: str = Form("ru"), 
     buf = io.BytesIO(data)
     buf.name = "chunk.webm"
     try:
-        r = await OpenAISpeechToText(api_key=os.environ["EMERGENT_LLM_KEY"]).transcribe(
+        r = await OpenAISpeechToText(api_key=stt_key()).transcribe(
             file=buf, model="whisper-1", response_format="verbose_json", language=lang.split("-")[0][:2], prompt=WHISPER_PROMPT, timestamp_granularities=["segment"])
     except Exception as e:
         raise HTTPException(422, f"Распознавание не удалось: {str(e)[:120]}")

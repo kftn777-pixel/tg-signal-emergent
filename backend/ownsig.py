@@ -1,6 +1,7 @@
 """Own signals: user uploads chart screenshots + description -> AI turns them into candle rules -> 24/7 scan of all
 currency pairs and timeframes -> fires into the normal pipeline as a virtual channel «own:<id>»; losing pair/timeframe
 combos are dropped, winners are allowed to trade on Pocket Option."""
+from llm_cfg import llm_key, model_for
 import asyncio
 import base64
 import io
@@ -297,7 +298,7 @@ async def train(sid: str, u: dict = Depends(get_current_user)):
         data, _ = await asyncio.to_thread(storage.get_object, im["path"])
         imgs.append(ImageContent(image_base64=base64.b64encode(data).decode()))
     notes = "\n".join(f"Картинка {i + 1}: {im['note']}" for i, im in enumerate(d["images"][:12]) if im.get("note"))
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"own-{uuid.uuid4()}", system_message=RULE_SYS).with_model("openai", "gpt-5.4")
+    chat = LlmChat(api_key=llm_key(), session_id=f"own-{uuid.uuid4()}", system_message=RULE_SYS).with_model(*model_for("openai", "gpt-5.4"))
     try:
         from llm_json import read_json
         parsed = await read_json(chat, UserMessage(text=f"Название: {d['name']}\nТехническое задание трейдера: {d['description'] or '—'}\n{notes}", file_contents=imgs or None))

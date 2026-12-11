@@ -1,3 +1,4 @@
+from llm_cfg import llm_key, model_for
 import os
 import json
 import re
@@ -81,10 +82,10 @@ async def parse_signal(text: str, mem: dict = None) -> dict:
         return q
     import chmodel
     chat = LlmChat(
-        api_key=os.environ["EMERGENT_LLM_KEY"],
+        api_key=llm_key(),
         session_id=f"parse-{uuid.uuid4()}",
         system_message=SYSTEM + chmodel.prompt_addon(mem),
-    ).with_model("openai", "gpt-5.4-mini")
+    ).with_model(*model_for("openai", "gpt-5.4-mini"))
     raw = await chat.send_message(UserMessage(text=text[:3000]))
     data = _extract_json(raw)
     if data.get("is_overlap"):

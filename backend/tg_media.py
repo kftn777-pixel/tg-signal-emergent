@@ -1,5 +1,6 @@
 """Read ALL Telegram media: photos, stickers (static/animated/video), GIF, video,
 video notes, voice, audio, documents.  Never infer a trade from candles or broker buttons."""
+from llm_cfg import llm_key, stt_key, model_for
 import asyncio
 import base64
 import io
@@ -107,7 +108,7 @@ async def transcribe_audio(data: bytes) -> str:
     if len(wav) > 25 * 1024 * 1024:
         raise ValueError("Аудио больше 25 МБ после конвертации")
     from emergentintegrations.llm.openai import OpenAISpeechToText
-    stt = OpenAISpeechToText(api_key=os.environ["EMERGENT_LLM_KEY"])
+    stt = OpenAISpeechToText(api_key=stt_key())
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as f:
         f.write(wav)
         f.flush()
@@ -235,8 +236,8 @@ async def _render_tgs(data: bytes) -> bytes:
 
 async def read_images(images: list, caption: str) -> dict:
     attachments = [ImageContent(image_base64=await asyncio.to_thread(normalized_image, d)) for d in images]
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"tg-image-{uuid.uuid4()}",
-                   system_message=PROMPT).with_model("openai", "gpt-5.4-mini")
+    chat = LlmChat(api_key=llm_key(), session_id=f"tg-image-{uuid.uuid4()}",
+                   system_message=PROMPT).with_model(*model_for("openai", "gpt-5.4-mini"))
     return await read_json(chat, UserMessage(text=f"Подпись сообщения: {caption[:4000] or '(нет подписи)'}", file_contents=attachments), timeout=45)
 
 

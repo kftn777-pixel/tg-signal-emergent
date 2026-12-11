@@ -1,4 +1,5 @@
 """Внутренний ИИ-справочник: знает устройство сайта и каждый раз заново изучает историю пользователя."""
+from llm_cfg import llm_key, model_for
 import os
 import time
 import uuid
@@ -146,8 +147,8 @@ async def cached_snapshot(uid: str) -> str:
 async def ask(uid: str, session_id: str, text: str, page: str = "") -> str:
     hist = await db.assistant_msgs.find({"user_id": uid, "session_id": session_id}, {"_id": 0, "q": 1, "a": 1}).sort("ts", -1).to_list(6)
     prev = "\n".join(f"Пользователь: {h['q']}\nПомощник: {h['a']}" for h in reversed(hist))
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"help-{session_id}",
-                   system_message=SYS + "\n\nАНАЛИТИКА ИСТОРИИ ПОЛЬЗОВАТЕЛЯ (обновляется постоянно):\n" + await cached_snapshot(uid)).with_model("openai", "gpt-5.4-mini")
+    chat = LlmChat(api_key=llm_key(), session_id=f"help-{session_id}",
+                   system_message=SYS + "\n\nАНАЛИТИКА ИСТОРИИ ПОЛЬЗОВАТЕЛЯ (обновляется постоянно):\n" + await cached_snapshot(uid)).with_model(*model_for("openai", "gpt-5.4-mini"))
     msg = (f"Предыдущий диалог:\n{prev}\n\n" if prev else "") + (f"[Пользователь на странице {page}]\n" if page else "") + text
     return (await chat.send_message(UserMessage(text=msg))).strip()
 

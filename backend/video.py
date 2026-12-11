@@ -1,3 +1,4 @@
+from llm_cfg import llm_key, model_for
 import json
 import logging
 import os
@@ -38,8 +39,8 @@ e.g. «в 14:05 вверх на 1 минуту», "EUR/USD 14:05 CALL 1M". List 
 
 
 async def _ask(b64: str, sys: str) -> dict:
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"video-{uuid.uuid4()}", system_message=sys) \
-        .with_model("gemini", "gemini-2.5-flash")
+    chat = LlmChat(api_key=llm_key(), session_id=f"video-{uuid.uuid4()}", system_message=sys) \
+        .with_model(*model_for("gemini", "gemini-2.5-flash"))
     raw = await chat.send_message(UserMessage(text="Open trades on this screen?", file_contents=[ImageContent(image_base64=b64)]))
     m = re.search(r"\{.*\}", raw or "", re.S)
     return json.loads(m.group(0)) if m else {}
