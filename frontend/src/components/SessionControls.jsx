@@ -51,18 +51,21 @@ export function SessionStartButton({ c }) {
           <DialogContent className="rounded-sm bg-zinc-950 border-zinc-800 max-w-sm" data-testid="session-start-dialog">
             <DialogHeader><DialogTitle>1-я сделка сессии · {c.title}</DialogTitle></DialogHeader>
             <div className="flex flex-col gap-2 text-xs">
-              <label className="flex flex-col gap-1">
-                <span className="text-zinc-400 text-[11px]">Пара (пусто — как объявлено в сессии)</span>
-                <Input data-testid="session-start-asset" className={`${inputCls} h-8 text-xs`} value={asset} onChange={(e) => setAsset(e.target.value)} placeholder="EURUSD или EUR/USD OTC" />
-              </label>
+              <div className="flex flex-col gap-1">
+                <span className="text-zinc-400 text-[11px]">Направление</span>
+                <div className="flex gap-2">
+                  <Button data-testid="session-start-call" onClick={() => setDir("call")} className={`flex-1 ${dir === "call" ? btnPrimary : btnGhost}`}>▲ Покупка</Button>
+                  <Button data-testid="session-start-put" onClick={() => setDir("put")} className={`flex-1 ${dir === "put" ? btnPrimary : btnGhost}`}>▼ Продажа</Button>
+                </div>
+              </div>
               <label className="flex flex-col gap-1">
                 <span className="text-zinc-400 text-[11px]">Время входа (пусто — сейчас)</span>
                 <Input data-testid="session-start-time" className={`${inputCls} h-8 text-xs`} value={t} onChange={(e) => setT(e.target.value)} placeholder="14:05" inputMode="numeric" />
               </label>
-              <div className="flex gap-2">
-                <Button data-testid="session-start-call" onClick={() => setDir("call")} className={`flex-1 ${dir === "call" ? btnPrimary : btnGhost}`}>▲ Покупка</Button>
-                <Button data-testid="session-start-put" onClick={() => setDir("put")} className={`flex-1 ${dir === "put" ? btnPrimary : btnGhost}`}>▼ Продажа</Button>
-              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-zinc-400 text-[11px]">Пара (пусто — как объявлено в сессии)</span>
+                <Input data-testid="session-start-asset" className={`${inputCls} h-8 text-xs`} value={asset} onChange={(e) => setAsset(e.target.value)} placeholder="EURUSD или EUR/USD OTC" />
+              </label>
               <Button data-testid="session-start-run" disabled={!canRun || busy} onClick={run} className={`${btnPrimary} h-auto min-h-8 whitespace-normal`}>
                 {busy ? "Запускаю..." : "Запустить сделку"}
               </Button>

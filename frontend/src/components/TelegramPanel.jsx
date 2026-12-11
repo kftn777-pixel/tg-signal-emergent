@@ -236,6 +236,7 @@ function ChannelManager({ selected, refresh }) {
         {selected.map((c) => (
           <div key={c.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
             <span className="truncate basis-full">{c.title}</span>
+            <SessionStartButton c={c} />
             <MultInput c={c} onSave={(m) => save(selected.map((x) => (x.id === c.id ? { ...x, mult: m } : x)), "Множитель сохранён")} />
             <select data-testid={`tg-channel-mode-${c.id}`} value={c.parse_mode || "auto"} title="Режим разбора сигналов"
               onChange={(e) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: e.target.value } : x)), "Режим разбора сохранён")}
@@ -252,7 +253,6 @@ function ChannelManager({ selected, refresh }) {
             </label>
             <SnapButton c={c} />
             <FocusButton id={c.id} title={c.title} />
-            <SessionStartButton c={c} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
             <Switch data-testid={`tg-channel-real-${c.id}`} checked={c.real !== false} className="scale-75 data-[state=checked]:bg-[#00E676]"
