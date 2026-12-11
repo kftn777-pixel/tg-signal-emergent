@@ -376,6 +376,8 @@ async def deliver(manager, messages, chat_id):
                 kind_counts["webpage"] += 1
         kinds_str = ", ".join(f"{k}:{v}" for k, v in kind_counts.items() if v)
         extra.update(image_count=len(visuals), image_status="read", image_kinds=kinds_str)
+        if caption:
+            extra["image_caption"] = caption[:4000]
         try:
             if len(visuals) > 10:
                 raise ValueError("Не больше 10 медиа в одном альбоме")
@@ -393,7 +395,7 @@ async def deliver(manager, messages, chat_id):
             out = await _read_with_retry(image_bytes_list, caption, retries=2)
             if out.get("ambiguous"):
                 extra["image_ambiguous"] = True
-            needs_focus = bool(out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
+            needs_focus = bool(caption or out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
             if needs_focus:
                 focused = []
                 for image_bytes in image_bytes_list:
