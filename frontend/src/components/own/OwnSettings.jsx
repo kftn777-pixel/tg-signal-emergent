@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { api, call } from "@/lib/api";
 import { tr } from "@/lib/i18n";
-import { btnGhost, btnPrimary, btnDanger } from "@/components/kit";
+import { btnGhost, btnPrimary, btnDanger, inputCls } from "@/components/kit";
 import { OwnScanControls } from "./OwnScanControls";
 
 const TFS = [5, 10, 15, 30, 60, 300, 900];
