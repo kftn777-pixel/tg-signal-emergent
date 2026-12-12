@@ -50,6 +50,29 @@ def expiry_from_text(text: str):
 
 
 PAIR_RX = re.compile(r"(?<![A-Za-z])([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])", re.I)
+CODES = set("USD EUR GBP JPY CHF CAD AUD NZD RUB UAH TRY BRL MXN ZAR INR SEK NOK DKK PLN HUF CZK SGD HKD CNH CNY USDT USDC BTC ETH LTC XRP DOGE SOL ADA DOT BNB XMR TRX EOS XLM TON".split())
+INDICES = {"US30", "US100", "US500", "DE30", "UK100", "JP225", "DAX30", "GER30"}
+STOCK_RX = re.compile(r"#([A-Za-z]{1,6})(?![A-Za-z])", re.I)
+ANYPAIR_RX = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,6})\s*/\s*([A-Z]{2,6})(?![A-Za-z])", re.I)
+SLASHLESS_RX = re.compile(r"(?<![A-Za-z0-9])([A-Z]{3})\s*([A-Z]{3})(?![A-Za-z])", re.I)
+INDEX_RX = re.compile(r"(?<![A-Za-z0-9])(US30|US100|US500|DE30|UK100|JP225|DAX30|GER30)(?![A-Za-z0-9])", re.I)
+
+
+def wide_pair(text: str):
+    """Pair for non-standard card styles: no slash, index names, #STOCK tickers."""
+    m = STOCK_RX.search(text)
+    if m and DIR_WORD.search(text):
+        return m.group(1).upper()
+    for mm in ANYPAIR_RX.finditer(text):
+        a, b = mm.group(1).upper(), mm.group(2).upper()
+        if (a in CODES or a in INDICES) and (b in CODES or b in INDICES):
+            return a + b
+    for mm in SLASHLESS_RX.finditer(text):
+        a, b = mm.group(1).upper(), mm.group(2).upper()
+        if a in CODES and b in CODES:
+            return a + b
+    m = INDEX_RX.search(text)
+    return m.group(1).upper() if m else None
 OTC_RX = re.compile(r"OTC|ОТС", re.I)
 SKIP_RX = re.compile(r"перекр|догон|martingale|\bx\d|итог|результат|\bwin\b|\bloss\b|плюс|минус|отч[её]т", re.I)
 ENTRY_RX = re.compile(r"(?:время|вход|в|at|entry)\s*(\d{1,2}):(\d{2})", re.I)
@@ -62,12 +85,16 @@ def quick_parse(text: str):
     """Deterministic fast path for plain and table-style signal cards."""
     if (len(text) > 200 and not STRUCTURED_SIGNAL_RX.search(text)) or (SKIP_RX.search(text) and not GOODTRADE_LIMIT_RX.search(text)):
         return None
-    m, d = PAIR_RX.search(text), DIR_WORD.search(text)
-    if not m or not d:
+    d = DIR_WORD.search(text)
+    if not d:
+        return None
+    m = PAIR_RX.search(text)
+    pair = (m.group(1) + m.group(2)).upper() if m else wide_pair(text)
+    if not pair:
         return None
     w = d.group(1).lower()
     e = ENTRY_RX.search(text)
-    return {"is_signal": True, "asset": (m.group(1) + m.group(2)).upper(), "otc": bool(OTC_RX.search(text)),
+    return {"is_signal": True, "asset": pair, "otc": bool(OTC_RX.search(text)),
             "direction": "call" if w.startswith(CALL_WORDS) else "put", "expiry_seconds": expiry_from_text(text),
             "entry_time": f"{int(e.group(1)):02d}:{e.group(2)}" if e else None}
 

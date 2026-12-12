@@ -130,6 +130,53 @@ function LoginForm({ settings, refresh }) {
 
 const TYPE_RU = { pair: "Пара сессии", open: "Сделка/перекрытие", plan: "План без сделки", stop: "Стоп/фиксация", other: "Прочее (ИИ)" };
 
+function DiagnoseButton({ c }) {
+  const [res, setRes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    const r = await call(() => api.get(`/telegram/diagnose?chat_id=${c.id}`));
+    setBusy(false);
+    if (r) setRes(r);
+  };
+  const VC = { "СИГНАЛ": "text-[#00E676]", "НЕ ДОЧИТАН": "text-[#FF9500]", "МЕДИА": "text-[#00B8D4]", "НЕ СИГНАЛ": "text-zinc-500" };
+  return (
+    <>
+      <button data-testid={`tg-channel-diagnose-${c.id}`} onClick={run} disabled={busy} title="Проверка чтения: как система видит последние сообщения канала" className="text-zinc-400 hover:text-white text-[10px] border border-zinc-800 px-1 h-6">{busy ? "..." : "Диагностика"}</button>
+      <Dialog open={!!res} onOpenChange={(o) => !o && setRes(null)}>
+        <DialogContent className="rounded-sm bg-zinc-950 border-zinc-800 max-w-lg" data-testid="tg-diagnose-dialog">
+          <DialogHeader><DialogTitle>Диагностика чтения «{c.title}»</DialogTitle></DialogHeader>
+          {res && (
+            <div className="flex flex-col gap-2 text-xs">
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(res.counts).filter(([, v]) => v > 0).map(([k, v]) => (
+                  <span key={k} className={`border border-zinc-800 px-1.5 py-0.5 ${VC[k] || "text-zinc-300"}`}>{k}: {v}</span>
+                ))}
+              </div>
+              <div data-testid="tg-diagnose-list" className="max-h-80 overflow-y-auto scroll-thin flex flex-col divide-y divide-zinc-800 border border-zinc-800">
+                {res.messages.map((m) => (
+                  <div key={m.id} className="p-2">
+                    <div className="flex items-center gap-2 text-[10px] text-zinc-500">
+                      <span>{new Date(m.date).toLocaleString()}</span>
+                      {m.kind && <span>· {m.kind}</span>}
+                      {m.buttons && <span>· кнопки</span>}
+                      <span className={`ml-auto font-semibold ${VC[m.verdict] || ""}`}>{m.verdict}</span>
+                    </div>
+                    {m.text ? <div className="text-[11px] text-zinc-300 whitespace-pre-wrap break-words mt-1 line-clamp-4">{m.text}</div> : <div className="text-[11px] text-zinc-500 mt-1">(текста нет)</div>}
+                    <div className="text-[10px] text-zinc-500 mt-1">{m.reason}</div>
+                  </div>
+                ))}
+                {res.messages.length === 0 && <div className="p-2 text-zinc-500">Последние 50 сообщений не найдены</div>}
+              </div>
+              <p className="text-[10px] text-zinc-500 leading-snug">Перешлите пример сообщения из группы «НЕ ДОЧИТАН» или «НЕ СИГНАЛ», которое по-вашему является сигналом, — по нему можно доучить распознавание.</p>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 function AnalyzeButton({ c, onApply }) {
   const [res, setRes] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -291,6 +338,7 @@ function ChannelManager({ selected, settings, refresh }) {
             <FocusButton id={c.id} title={c.title} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
+            <DiagnoseButton c={c} />
             <label title="Резервное прослушивание ботом: если основной канал прослушивания пропустит сообщение, бот передаст его в систему как дубль. Дубликаты не приводят к повторной сделке. Бот должен быть администратором канала." className="flex items-center gap-1 text-[10px] text-zinc-400">
               <Switch data-testid={`tg-channel-botlisten-${c.id}`} checked={!!c.bot_listen} className="scale-75 data-[state=checked]:bg-[#00B8D4]"
                 onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, bot_listen: v } : x)), v ? "Дублирование ботом включено" : "Дублирование ботом выключено")} />

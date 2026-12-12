@@ -398,6 +398,61 @@ async def tg_analyze(chat_id: int, u: dict = Depends(get_current_user)):
             "suggested_mode": "session" if session_share >= 0.2 else "auto", "session_share": round(session_share * 100, 1)}
 
 
+@api.get("/telegram/diagnose")
+async def tg_diagnose(chat_id: int, u: dict = Depends(get_current_user)):
+    """Blind-spot probe: recent messages with media kind, buttons, parse verdict and rejection reason."""
+    from signal_parser import quick_parse, wide_pair, DIR_WORD, expiry_from_text
+    tg = tg_for(uid_of(u))
+    if not tg.authorized:
+        raise HTTPException(400, "Telegram не подключен")
+
+    async def fetch():
+        from tg_media import classify, is_web_preview, is_sticker, is_gif, is_video, is_video_note, is_voice, is_audio, is_photo, is_image_doc
+        out = []
+        async for m in tg.client.iter_messages(chat_id, limit=50):
+            text = getattr(m, "raw_text", None) or getattr(m, "message", None) or ""
+            buttons = bool(getattr(m, "reply_markup", None))
+            page = getattr(getattr(m, "media", None), "webpage", None)
+            if is_photo(m) or is_image_doc(m):
+                kind = "фото"
+            elif is_sticker(m):
+                kind = "стикер"
+            elif is_gif(m):
+                kind = "gif"
+            elif is_video_note(m):
+                kind = "видеокружность"
+            elif is_video(m):
+                kind = "видео"
+            elif is_voice(m) or is_audio(m):
+                kind = "аудио"
+            elif page:
+                kind = "ссылка с превью"
+            elif getattr(m, "document", None):
+                kind = "файл"
+            else:
+                kind = ""
+            q = quick_parse(text) if text else None
+            if q:
+                verdict, reason = "СИГНАЛ", f"{q['asset']} {q['direction']}"
+            elif text and DIR_WORD.search(text) and (wide_pair(text) or kind):
+                verdict, reason = "НЕ ДОЧИТАН", "текст не разобран — нужен ИИ/память канала"
+            elif kind:
+                verdict, reason = "МЕДИА", "читается через зрение/транскрипцию при доставке"
+            else:
+                verdict, reason = "НЕ СИГНАЛ", "нет пары и направления"
+            out.append({"date": m.date.isoformat(), "id": m.id, "kind": kind, "buttons": buttons,
+                        "text": str(text)[:500], "verdict": verdict, "reason": reason})
+        return out
+    try:
+        msgs = await tg.guarded(fetch)
+    except Exception as e:
+        raise HTTPException(400, f"Не удалось прочитать сообщения: {e}")
+    counts = {"СИГНАЛ": 0, "НЕ ДОЧИТАН": 0, "МЕДИА": 0, "НЕ СИГНАЛ": 0}
+    for m in msgs:
+        counts[m["verdict"]] = counts.get(m["verdict"], 0) + 1
+    return {"messages": msgs, "counts": counts}
+
+
 @api.post("/telegram/logout")
 async def tg_logout(u: dict = Depends(get_current_user)):
     await tg_for(uid_of(u)).logout()
