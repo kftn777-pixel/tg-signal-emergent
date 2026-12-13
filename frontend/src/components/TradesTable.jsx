@@ -1,10 +1,18 @@
 import { DelaySummary } from "@/components/DelayInfo";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ListOrdered } from "lucide-react";
 import { fmt, fmtTime, STRATEGY_LABELS } from "@/lib/api";
 import { Panel, DirBadge, ResultBadge, CandleMark } from "@/components/kit";
 
 const TABS = [["", "Все"], ["pocket", "Pocket Option"], ["virtual", "Виртуальные"]];
+
+function channelName(trade) {
+  return trade.channel || (trade.channel_id == null ? "Ручной тест" : String(trade.channel_id));
+}
+
+function strategyName(strategy) {
+  return STRATEGY_LABELS[strategy] || strategy || "Без стратегии";
+}
 
 function Row({ t }) {
   const pos = (t.profit || 0) >= 0;
@@ -16,7 +24,8 @@ function Row({ t }) {
           <span className={t.account === "real" ? "text-[#FF3B30]" : "text-zinc-200"}>PO·{t.account === "real" ? "РЕАЛ" : "ДЕМО"}</span>
         ) : <span className="text-zinc-400">Вирт.</span>}
       </td>
-      <td className="px-3 py-2 font-sans text-zinc-300">{STRATEGY_LABELS[t.strategy]}{t.mg_step ? ` ·${t.mg_step}` : ""}</td>
+      <td className="px-3 py-2 font-sans text-zinc-300">{strategyName(t.strategy)}{t.mg_step ? ` ·${t.mg_step}` : ""}</td>
+      <td className="px-3 py-2 font-sans text-zinc-300 max-w-[220px] truncate" title={channelName(t)}>{channelName(t)}</td>
       <td className="px-3 py-2 font-semibold">{t.asset}</td>
       <td className="px-3 py-2"><DirBadge dir={t.direction} /></td>
       <td className="px-3 py-2 text-right">${fmt(t.amount)}</td>
@@ -30,22 +39,39 @@ function Row({ t }) {
   );
 }
 
+function TradeSummary({ rows }) {
+  const closed = rows.filter((t) => t.status === "closed");
+  const wins = closed.filter((t) => t.result === "win").length;
+  const losses = closed.filter((t) => t.result === "loss").length;
+  const decided = wins + losses;
+  const profit = closed.reduce((sum, t) => sum + (Number(t.profit) || 0), 0);
+  const positive = profit >= 0;
+  return (
+    <span data-testid="trades-summary" className="font-mono text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
+      ИТОГ: {closed.length} сд · WR {fmt(decided ? wins / decided * 100 : 0, 1)}% · <span className={positive ? "text-[#00E676]" : "text-[#FF3B30]"}>{positive ? "+" : ""}{fmt(profit)}</span>
+      {rows.some((t) => t.status === "open") && <span className="text-zinc-500"> · открытых {rows.filter((t) => t.status === "open").length}</span>}
+    </span>
+  );
+}
+
 export default function TradesTable({ trades, stats }) {
   const [tab, setTab] = useState("");
-  const rows = tab ? trades.filter((t) => t.kind === tab) : trades;
-  const ps = stats?.pocket;
+  const [strategy, setStrategy] = useState("");
+  const strategies = useMemo(() => [...new Set(trades.map((t) => t.strategy).filter(Boolean))].sort((a, b) => strategyName(a).localeCompare(strategyName(b), "ru")), [trades]);
+  const rows = trades.filter((t) => (!tab || t.kind === tab) && (!strategy || t.strategy === strategy));
   return (
     <Panel
       testId="trades-table"
       title="Сделки"
       icon={ListOrdered}
       right={
-        <div className="flex items-center gap-3">
-          {ps && (
-            <span data-testid="pocket-summary" className="font-mono text-[11px] text-zinc-400 tabular-nums">
-              PO: {ps.trades} сд · WR {fmt(ps.winrate, 1)}% · <span className={ps.profit >= 0 ? "text-[#00E676]" : "text-[#FF3B30]"}>{ps.profit >= 0 ? "+" : ""}{fmt(ps.profit)}</span>
-            </span>
-          )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <TradeSummary rows={rows} />
+          <select data-testid="trades-strategy-filter" value={strategy} onChange={(e) => setStrategy(e.target.value)} aria-label="Фильтр по стратегии"
+            className="h-6 border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] text-zinc-300 outline-none hover:border-zinc-700 focus:border-zinc-500">
+            <option value="">Все стратегии</option>
+            {strategies.map((value) => <option key={value} value={value}>{strategyName(value)}</option>)}
+          </select>
           <div className="flex border border-zinc-800">
             {TABS.map(([k, l]) => (
               <button key={k || "all"} data-testid={`trades-tab-${k || "all"}`} onClick={() => setTab(k)}
@@ -60,14 +86,14 @@ export default function TradesTable({ trades, stats }) {
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-zinc-800">
-              {["Время", "Счёт", "Стратегия", "Актив", "Напр.", "Сумма", "Цена", "Итог", "Прибыль", ""].map((h, i) => (
+              {["Время", "Счёт", "Стратегия", "Канал", "Актив", "Напр.", "Сумма", "Цена", "Итог", "Прибыль", ""].map((h, i) => (
                 <th key={i} className={`label-x px-3 py-2 ${["Сумма", "Цена", "Прибыль"].includes(h) ? "text-right" : ""}`}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 && (
-              <tr><td colSpan={10} className="p-6 text-center text-xs font-mono text-zinc-500">[ НЕТ ДАННЫХ ]</td></tr>
+              <tr><td colSpan={11} className="p-6 text-center text-xs font-mono text-zinc-500">[ НЕТ ДАННЫХ ]</td></tr>
             )}
             {rows.map((t) => <Row key={t.id} t={t} />)}
           </tbody>
