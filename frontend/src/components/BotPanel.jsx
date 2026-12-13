@@ -163,7 +163,7 @@ export default function BotPanel({ status, settings, refresh }) {
     refresh();
   };
   const save = async () => {
-    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report };
+    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report, sequential: !!f.sequential };
     NUM_FIELDS.forEach((k) => { if (f[k] !== "" && f[k] !== undefined) body[k] = Number(f[k]); });
     if (!f.auto_disable_manual) { delete body.auto_disable_wr; delete body.auto_disable_min; }
     const r = await call(() => api.put("/settings", body), "Настройки сохранены");
@@ -191,6 +191,13 @@ export default function BotPanel({ status, settings, refresh }) {
         <RecoveryButton refresh={refresh} />
         <TestTrade status={status} />
         <PriorityBox f={f} set={set} />
+        <div className="flex items-center justify-between border border-zinc-800 p-2">
+          <div>
+            <div className="text-sm font-semibold">Последовательный приём</div>
+            <div className="text-[11px] text-zinc-400">Новый сигнал ждёт, пока не закроется предыдущая экспирация</div>
+          </div>
+          <Switch data-testid="sequential-switch" checked={!!f.sequential} onCheckedChange={(v) => set("sequential", v)} className="scale-75 data-[state=checked]:bg-[#00B8D4]" />
+        </div>
         <Field label="Стратегия для Pocket Option">
           <Select value={f.strategy} onValueChange={(v) => set("strategy", v)}>
             <SelectTrigger data-testid="strategy-select" className="h-8 rounded-sm bg-zinc-950 border-zinc-800 text-sm"><SelectValue /></SelectTrigger>

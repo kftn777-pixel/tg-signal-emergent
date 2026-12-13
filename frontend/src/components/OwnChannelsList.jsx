@@ -28,6 +28,9 @@ function Row({ d, ch, reload }) {
       <SnapButton c={c} />
       <FocusButton id={c.id} title={c.title} />
       <ExpiryOverride c={c} onSave={(p, msg) => patch(p, msg)} />
+      <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">по очереди
+        <Switch data-testid={`own-channel-seq-${d.id}`} checked={!!c.sequential} onCheckedChange={(v) => patch({ sequential: v }, v ? "Последовательный приём включён" : "Последовательный приём выключен")} className="scale-75 data-[state=checked]:bg-[#00B8D4]" />
+      </label>
       <label className="flex items-center gap-1 text-[10px] text-zinc-400">PO
         <Switch data-testid={`own-channel-real-${d.id}`} checked={!!d.real} onCheckedChange={setReal} className="scale-75 data-[state=checked]:bg-[#00E676]" />
       </label>

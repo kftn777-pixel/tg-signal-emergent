@@ -47,6 +47,7 @@ class YtItem(BaseModel):
     merge_with: Optional[int] = None
     voice: bool = False
     video: bool = False
+    sequential: bool = False
     priority: str = Field("", pattern="^(|signal|manual)$")
     learn: bool = True
     lang: str = Field("auto", pattern="^(auto|ru-RU|en-US|uk-UA|es-ES|pt-BR|hi-IN)$")

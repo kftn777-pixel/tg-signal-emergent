@@ -109,6 +109,25 @@ def channel_meta(s: dict, chat_id):
     return None
 
 
+async def sequential_wait(uid: str, ch) -> float:
+    """«Последовательный приём»: пока не закрылась последняя сделка (глобально или по каналу),
+    сигнал не исполняется — ждёт конца экспирации предыдущей. Returns seconds to hold (0 = сразу)."""
+    s = await get_settings(uid)
+    if not (bool(s.get("sequential")) or bool((ch or {}).get("sequential"))):
+        return 0.0
+    q = {"user_id": uid, "status": "open"}
+    if ch:
+        q["channel_id"] = ch["id"]
+    last = await db.trades.find_one(q, {"_id": 0, "opened_at": 1, "expiry": 1}, sort=[("opened_at", -1)])
+    if not last:
+        return 0.0
+    try:
+        end_at = datetime.fromisoformat(last["opened_at"]) + timedelta(seconds=int(last.get("expiry") or 60))
+    except (ValueError, TypeError):
+        return 0.0
+    return max(0.0, (end_at - now()).total_seconds())
+
+
 MAX_DELAY = 20
 MAX_DELAY_VOICE = 45
 # Vision read of an image can legitimately take 30–90 s; that processing time must
@@ -902,6 +921,11 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
     if ov:
         p["expiry_seconds"], p["expiry_override"] = ov, True
     s = effective(await get_settings(uid), ch)
+    hold = await sequential_wait(uid, ch)
+    if hold > 0:
+        await set_signal(sig_id, status="waiting", note=f"Последовательный приём: жду закрытия предыдущей сделки (~{int(hold)} с)")
+        await asyncio.sleep(hold)
+        await set_signal(sig_id, note="")
     sg = await db.signals.find_one({"id": sig_id}, {"_id": 0, "origin": 1, "source": 1, "trader_ts": 1, "screen_open": 1, "own_virtual_only": 1, "caption": 1}) or {}
     confirmed = None
     if ch and sg.get("source") == "youtube":

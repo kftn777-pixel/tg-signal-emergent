@@ -290,6 +290,7 @@ class OwnChIn(BaseModel):
     time_ranges: Optional[List[OwnTimeRange]] = None
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
+    sequential: Optional[bool] = None
 
 
 @router.get("/channels")

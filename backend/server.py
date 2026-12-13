@@ -76,6 +76,7 @@ class SettingsIn(BaseModel):
     notify_pocket: Optional[bool] = None
     notify_virtual: Optional[bool] = None
     auto_disable_wr: Optional[float] = Field(None, ge=0, le=100)
+    sequential: Optional[bool] = None
     auto_disable_manual: Optional[bool] = None
     morning_advice: Optional[bool] = None
     advice_hour: Optional[int] = Field(None, ge=0, le=23)
@@ -120,6 +121,7 @@ class ChannelItem(BaseModel):
     title: str = ""
     real: bool = True
     bot_listen: bool = False
+    sequential: bool = False
     mult: float = Field(1.0, gt=0, le=20)
     preset: Optional[dict] = None
     preset_enabled: bool = False

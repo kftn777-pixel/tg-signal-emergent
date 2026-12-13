@@ -24,6 +24,7 @@ DEFAULT_SETTINGS = {
     "po_account": "demo",
     "po_autoconnect": False,
     "auto_trade": False,
+    "sequential": False,
     "strategy": "fixed",
     "fixed_amount": 1.0,
     "percent": 1.0,

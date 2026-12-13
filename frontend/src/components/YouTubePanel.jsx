@@ -68,6 +68,7 @@ function Row({ c, save, list, tgChannels, settings }) {
         <label className="flex items-center gap-1">PO <Switch data-testid={`yt-real-${c.id}`} checked={c.real !== false} onCheckedChange={(v) => upd({ real: v })} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
         <label className="flex items-center gap-1">весь чат <Switch data-testid={`yt-chatall-${c.id}`} checked={!!c.chat_all} onCheckedChange={(v) => upd({ chat_all: v })} className="scale-75" /></label>
         <label className="flex items-center gap-1">голос <Switch data-testid={`yt-voice-${c.id}`} checked={!!c.voice} onCheckedChange={(v) => upd({ voice: v })} className="scale-75 data-[state=checked]:bg-sky-500" /></label>
+        <label className="flex items-center gap-1" title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу">по очереди <Switch data-testid={`yt-seq-${c.id}`} checked={!!c.sequential} onCheckedChange={(v) => upd({ sequential: v })} className="scale-75 data-[state=checked]:bg-[#00B8D4]" /></label>
         <label className="flex items-center gap-1" title="Бот смотрит на экран трейдера через вкладку «Слушать эфир» и открывает сделку только когда трейдер её открыл. Голос/чат при этом заранее готовят пару">видео <Switch data-testid={`yt-video-${c.id}`} checked={!!c.video} onCheckedChange={(v) => upd({ video: v })} className="scale-75 data-[state=checked]:bg-sky-500" /></label>
         <label className="flex items-center gap-1" title="Трейдер заранее называет время, направление и экспирацию (голосом, в чате или на экране) — бот готовит пару ровно к этой минуте; сделка всё равно открывается только когда трейдер открыл её на экране">заранее <Switch data-testid={`yt-ahead-${c.id}`} checked={!!c.candle_sync} onCheckedChange={(v) => upd({ candle_sync: v })} className="scale-75 data-[state=checked]:bg-violet-500" /></label>
         <FocusButton id={c.id} title={c.title || c.id} />
@@ -135,7 +136,7 @@ export default function YouTubePanel({ tgChannels = [], settings, refresh }) {
   }, []);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
   const strip = (c) => ({ id: c.id, title: c.title, url: c.url, real: c.real !== false, mult: c.mult ?? 1, chat_all: !!c.chat_all, preset: c.preset || null,
-    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], days: c.days || [], time_ranges: c.time_ranges || [], candle_sync: c.candle_sync ?? null });
+    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", sequential: !!c.sequential, learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], days: c.days || [], time_ranges: c.time_ranges || [], candle_sync: c.candle_sync ?? null });
   const save = async (next) => { await call(() => api.put("/youtube/channels", { channels: next.map(strip) })); load(); };
   const add = async () => {
     const r = await call(() => api.post("/youtube/channels/add", { link }), "YouTube-канал добавлен");

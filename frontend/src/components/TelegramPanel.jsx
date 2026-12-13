@@ -298,7 +298,8 @@ function ChannelManager({ selected, settings, refresh }) {
   const [dialogs, setDialogs] = useState(null);
   const [link, setLink] = useState("");
   const save = async (channels, ok) => {
-    await call(() => api.put("/telegram/channels", { channels }), ok);
+    const clean = channels.map((c) => ({ ...c, sequential: !!c.sequential }));
+    await call(() => api.put("/telegram/channels", { channels: clean }), ok);
     refresh();
   };
   const toggleDialog = (d) => {
@@ -339,6 +340,11 @@ function ChannelManager({ selected, settings, refresh }) {
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
             <DiagnoseButton c={c} />
+            <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">
+              <Switch data-testid={`tg-channel-seq-${c.id}`} checked={!!c.sequential} className="scale-75 data-[state=checked]:bg-[#00B8D4]"
+                onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, sequential: v } : x)), v ? "Последовательный приём включён" : "Последовательный приём выключен")} />
+              по очереди
+            </label>
             <label title="Резервное прослушивание ботом: если основной канал прослушивания пропустит сообщение, бот передаст его в систему как дубль. Дубликаты не приводят к повторной сделке. Бот должен быть администратором канала." className="flex items-center gap-1 text-[10px] text-zinc-400">
               <Switch data-testid={`tg-channel-botlisten-${c.id}`} checked={!!c.bot_listen} className="scale-75 data-[state=checked]:bg-[#00B8D4]"
                 onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, bot_listen: v } : x)), v ? "Дублирование ботом включено" : "Дублирование ботом выключено")} />
