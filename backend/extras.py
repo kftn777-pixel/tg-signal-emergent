@@ -47,6 +47,7 @@ class YtItem(BaseModel):
     merge_with: Optional[int] = None
     voice: bool = False
     video: bool = False
+    video_rect: Optional[dict] = None
     sequential: bool = False
     priority: str = Field("", pattern="^(|signal|manual)$")
     learn: bool = True
@@ -61,6 +62,13 @@ class YtItem(BaseModel):
 
 class YtListIn(BaseModel):
     channels: List[YtItem]
+
+
+class VideoRectIn(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
 
 
 async def _save_yt(uid: str, chans: list) -> list:
@@ -115,6 +123,31 @@ async def yt_add(body: YtAddIn, u: dict = Depends(get_current_user)):
 async def yt_put(body: YtListIn, u: dict = Depends(get_current_user)):
     old = {c["id"]: c for c in (await get_settings(u["user_id"]))["yt_channels"]}
     return {"channels": await _save_yt(u["user_id"], [{**old.get(c.id, {}), **c.model_dump(exclude_unset=True)} for c in body.channels])}
+
+
+@router.put("/youtube/channels/{cid}/video-rect")
+async def yt_video_rect(cid: str, body: VideoRectIn, u: dict = Depends(get_current_user)):
+    s = await get_settings(u["user_id"])
+    chans = s["yt_channels"]
+    if not any(c["id"] == cid for c in chans):
+        raise HTTPException(404, "YouTube-канал не найден")
+    rect = body.model_dump()
+    if rect["x"] + rect["w"] > 1 or rect["y"] + rect["h"] > 1:
+        raise HTTPException(422, "Рамка выходит за границы видео")
+    chans = [{**c, "video_rect": rect} if c["id"] == cid else c for c in chans]
+    await _save_yt(u["user_id"], chans)
+    return {"video_rect": body.model_dump()}
+
+
+@router.delete("/youtube/channels/{cid}/video-rect")
+async def yt_video_rect_clear(cid: str, u: dict = Depends(get_current_user)):
+    s = await get_settings(u["user_id"])
+    chans = s["yt_channels"]
+    if not any(c["id"] == cid for c in chans):
+        raise HTTPException(404, "YouTube-канал не найден")
+    chans = [{k: v for k, v in c.items() if k != "video_rect"} if c["id"] == cid else c for c in chans]
+    await _save_yt(u["user_id"], chans)
+    return {"video_rect": None}
 
 
 class CookiesIn(BaseModel):
@@ -271,6 +304,8 @@ async def video_frame(body: FrameIn, u: dict = Depends(get_current_user)):
     except Exception as e:
         raise HTTPException(422, f"Кадр не прочитан: {str(e)[:120]}")
     fresh = video.new_trades(u["user_id"], body.channel_id, trades)
+    from engine import video_trade_in_work
+    fresh = [t for t in fresh if not await video_trade_in_work(u["user_id"], body.channel_id, t["asset"], t["direction"])]
     import delay
     import prep
     for t in fresh:

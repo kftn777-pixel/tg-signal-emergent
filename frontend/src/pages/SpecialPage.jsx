@@ -99,6 +99,12 @@ function Copier({ p }) {
   capRef.current = cap;
   const vid = ytId(p.url);
   const post = useCallback((image, at) => api.post(`/special/projects/${p.id}/frame`, { image, captured_at: at }), [p.id]);
+  const saveRect = useCallback(async (rect) => {
+    try {
+      if (rect) await api.put(`/special/projects/${p.id}/video-rect`, rect);
+      else await api.delete(`/special/projects/${p.id}/video-rect`);
+    } catch { /* ignore */ }
+  }, [p.id]);
   const onTrade = (t) => setLog((l) => [`${new Date().toLocaleTimeString()} ${t.asset}${t.otc ? " OTC" : ""} ${t.direction === "call" ? "▲" : "▼"} ${t.amount ? `${t.amount}` : ""} → копирую`, ...l].slice(0, 30));
   // Auto-start: poll live status, start capture when the broadcast begins, stop when it ends.
   useEffect(() => {
@@ -160,7 +166,7 @@ function Copier({ p }) {
       {cap.stream && <div data-testid="special-capture-mode" className="text-[11px] text-zinc-400">{cap.cropped
         ? "Захват привязан к окну эфира — рамка двигается вместе с ним при прокрутке страницы."
         : "Захват всей вкладки: если это вкладка с сайтом, не прокручивайте страницу (или выберите отдельную вкладку с эфиром / используйте Chrome — там захват привязывается к окну эфира)."}</div>}
-      {cap.stream && <VideoWatch stream={cap.stream} post={post} minGap={600} rectKey={`special_rect_${p.id}${cap.cropped ? "_crop" : ""}`} onTrade={onTrade} />}
+      {cap.stream && <VideoWatch stream={cap.stream} post={post} minGap={600} initialRect={p.video_rect} onRectChange={saveRect} rectKey={`special_rect_${p.id}${cap.cropped ? "_crop" : ""}`} onTrade={onTrade} />}
       {log.length > 0 && <div data-testid="special-log" className="text-[11px] font-mono text-zinc-400 max-h-28 overflow-y-auto">{log.map((x, i) => <div key={i}>{x}</div>)}</div>}
     </div>
   );

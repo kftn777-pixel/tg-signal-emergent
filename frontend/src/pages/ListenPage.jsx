@@ -129,6 +129,13 @@ export default function ListenPage() {
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
   const target = pick === "auto" ? chans.find((c) => c.live && c.video_id) : chans.find((c) => c.id === pick);
   const active = !!target && (target.live || pick !== "auto");
+  const saveVideoRect = useCallback(async (rect) => {
+    if (!target?.id) return;
+    try {
+      if (rect) await api.put(`/youtube/channels/${target.id}/video-rect`, rect);
+      else await api.delete(`/youtube/channels/${target.id}/video-rect`);
+    } catch { /* ignore */ }
+  }, [target?.id]);
   const send = useRef(() => {});
   send.current = async (text) => {
     setLog((l) => [{ t: new Date().toLocaleTimeString(), text: active ? text : `${text}  — не отправлено: нет канала в эфире, выберите канал вручную`, ch: target?.title }, ...l].slice(0, 40));
@@ -186,13 +193,13 @@ export default function ListenPage() {
           </Panel>
           {mode === "tab" && (
             <Panel testId="listen-video" title="Слежение за видео" icon={Eye}>
-              {tab.media ? <VideoWatch stream={tab.media} target={target} onTrade={onTrade} />
+              {tab.media ? <VideoWatch stream={tab.media} target={target} initialRect={target?.video_rect} onRectChange={saveVideoRect} onTrade={onTrade} />
                 : <div className="text-[11px] text-zinc-400">Нажмите «Начать прослушивание» и выберите вкладку с эфиром — здесь появится картинка. Обведите рамкой место, где у трейдера видны открытые сделки: как только там появится новая сделка, бот откроет такую же (≈ 1,5–3 сек).</div>}
             </Panel>
           )}
           {scr.media && (
             <Panel testId="listen-screen-video" title="Слежение за видео · область экрана" icon={Eye}>
-              {target?.video ? <VideoWatch stream={scr.media} target={target} onTrade={onTrade} rectKey={`screen_rect_${target.id}`} />
+              {target?.video ? <VideoWatch stream={scr.media} target={target} initialRect={target.video_rect} onRectChange={saveVideoRect} onTrade={onTrade} rectKey={`screen_rect_${target.id}`} />
                 : <div data-testid="listen-screen-novideo" className="text-[11px] text-[#FF9500]">{target ? `У канала «${target.title}» выключено «видео» — включите его на панели YouTube-эфиров.` : "Нет канала в эфире — выберите канал вручную."}</div>}
             </Panel>
           )}

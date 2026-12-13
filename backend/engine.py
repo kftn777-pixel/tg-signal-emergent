@@ -847,6 +847,15 @@ _LAST_OPEN: dict = {}
 CROSS_DEDUPE = 8
 
 
+async def video_trade_in_work(uid: str, cid: str, asset: str, direction: str) -> bool:
+    assets = [asset, f"{asset}_otc"]
+    if await db.trades.find_one({"user_id": uid, "channel_id": cid, "status": "open", "direction": direction,
+                                 "asset": {"$in": assets}}, {"_id": 1}):
+        return True
+    return bool(await db.signals.find_one({"user_id": uid, "channel_id": cid, "status": {"$in": ["waiting", "executing"]},
+                                           "parsed.asset": {"$in": assets}, "parsed.direction": direction}, {"_id": 1}))
+
+
 async def process_voice(uid: str, cid: str, det: dict, ts: float, transcript: str, force: bool = False, origin: str = "voice", more: dict = None) -> list:
     s = await get_settings(uid)
     if not bypass(s, "focus") and await __import__("focus").blocks(uid, cid):

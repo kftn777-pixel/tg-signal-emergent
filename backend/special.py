@@ -520,6 +520,30 @@ class FrameIn(BaseModel):
     captured_at: Optional[float] = None
 
 
+class VideoRectIn(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+
+@router.put("/projects/{pid}/video-rect")
+async def set_video_rect(pid: str, body: VideoRectIn, u: dict = Depends(get_current_user)):
+    await _mine(u["user_id"], pid)
+    rect = body.model_dump()
+    if rect["x"] + rect["w"] > 1 or rect["y"] + rect["h"] > 1:
+        raise HTTPException(422, "Рамка выходит за границы видео")
+    await db.projects.update_one({"id": pid, "user_id": u["user_id"]}, {"$set": {"video_rect": rect}})
+    return {"video_rect": rect}
+
+
+@router.delete("/projects/{pid}/video-rect")
+async def clear_video_rect(pid: str, u: dict = Depends(get_current_user)):
+    await _mine(u["user_id"], pid)
+    await db.projects.update_one({"id": pid, "user_id": u["user_id"]}, {"$unset": {"video_rect": ""}})
+    return {"video_rect": None}
+
+
 @router.post("/projects/{pid}/frame")
 async def frame(pid: str, body: FrameIn, u: dict = Depends(get_current_user)):
     uid = u["user_id"]
@@ -550,6 +574,8 @@ async def frame(pid: str, body: FrameIn, u: dict = Depends(get_current_user)):
     fresh = video.new_trades(uid, f"proj:{pid}", trades)
     if p.get("ahead"):
         fresh = [t for t in fresh if not ahead_live.planned_match(f"proj:{pid}", t["asset"], t["direction"])]
+    fresh = [t for t in fresh if not await db.trades.find_one({"user_id": uid, "project_id": pid, "status": "open",
+                                                               "asset": po_symbol(t), "direction": t["direction"]}, {"_id": 1})]
     ai_ms = int((time.time() - t0) * 1000)
     for t in fresh:
         asyncio.create_task(copy_trade(uid, p, {**t, "ai_ms": ai_ms, "upload_ms": max(0, int((t0 - captured) * 1000))}, captured, _trader_bal.get(pid)))
