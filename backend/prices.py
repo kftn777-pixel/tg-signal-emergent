@@ -120,6 +120,35 @@ async def live_price(uid: str, po_asset: str):
     return None, None
 
 
+async def real_live_price(uid: str, po_asset: str):
+    """Live quote strictly from a connected REAL Pocket Option account."""
+    for m in po_all(uid):
+        if m.account != "real":
+            continue
+        try:
+            p = await m.last_price(po_asset)
+            if p:
+                return p, "pocket-real"
+        except Exception as e:
+            log.info("REAL PO price %s: %s", po_asset, e)
+    return None, None
+
+
+async def real_history_close(uid: str, po_asset: str, start: int, expiry: int):
+    """Candle result fetched through REAL only; never falls back to DEMO or market data."""
+    import recon
+    real = next((m for m in po_all(uid) if m.account == "real"), None)
+    if not real:
+        return None, None, None
+    try:
+        cs = await recon.candles(real, po_asset, start, start + max(60, expiry))
+        result, open_p, close_p = recon.candle_result(cs, "call", start, expiry)
+        return open_p, close_p, "свечи pocket-real" if result else None
+    except Exception as e:
+        log.info("REAL candle close %s: %s", po_asset, e)
+        return None, None, None
+
+
 async def payout_now(uid: str, po_asset: str):
     """Live payout from any connected PO account; last known if ≤10 min old; otherwise stale → 70%."""
     for m in po_all(uid):
