@@ -702,12 +702,16 @@ class SessionStartIn(BaseModel):
     direction: str = Field(pattern="^(call|put)$")
     asset: Optional[str] = Field(None, max_length=20)
     entry_time: Optional[str] = Field(None, pattern="^\\d{1,2}[:.]\\d{2}$")
+    expiry_seconds: Optional[int] = Field(None, ge=5, le=14400)
+    amount: Optional[float] = Field(None, ge=1, le=100000)
+    otc: Optional[bool] = None
 
 
 @api.post("/bot/session-start")
 async def bot_session_start(body: SessionStartIn, u: dict = Depends(get_current_user)):
     """Manually launch the session's first trade for a channel."""
-    r = await engine.start_session_trade(uid_of(u), body.chat_id, body.direction, body.asset, body.entry_time)
+    r = await engine.start_session_trade(uid_of(u), body.chat_id, body.direction, body.asset, body.entry_time,
+                                     body.expiry_seconds, body.amount, body.otc)
     if not r.get("ok"):
         raise HTTPException(409, r.get("error", "Не удалось запустить сделку"))
     return r
