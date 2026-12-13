@@ -208,6 +208,8 @@ async def overview(days: int = Query(90, ge=7, le=365), u: dict = Depends(get_cu
     out = []
     for k in keys:
         i = k["_id"]
+        # $group drops keys whose field is missing on the trades
+        i = {"asset": None, "channel_id": None, "strategy": None, "kind": None, **i}
         rows = await _rows(uid, {"kind": i["kind"], "asset": i["asset"], "channel_id": i["channel_id"], "strategy": i["strategy"], "vol": {"$ne": None}}, since)
         th = await threshold(uid, i["asset"], i["channel_id"], i["strategy"])
         real_flag = [r for r in rows if r.get("vol_blocked")]

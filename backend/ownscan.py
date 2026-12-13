@@ -134,9 +134,11 @@ async def _scan_user(uid, sigs, ownsig, cr, focus, po_for):
         # Fetch candles per-TF; partial success is better than total failure.
         # Keep the whole pass within ~5 min even with many (second-based) timeframes.
         tfs = sorted({t for d in due for t in (d.get("timeframes") or ownsig.TFS)})
-        budget = max(40, min(150, 300 // len(tfs)))
+        # Shared budget: time unused by fast timeframes goes to the slow (5m/15m) ones.
+        end = time.time() + 300
         data, errors = {}, []
-        for tf in tfs:
+        for n, tf in enumerate(tfs):
+            budget = max(40, min(150, (end - time.time()) / (len(tfs) - n)))
             try:
                 data[tf] = await ownsig._candles(po, assets, tf, 80, budget)
             except Exception as e:
@@ -205,5 +207,6 @@ async def _scan_user(uid, sigs, ownsig, cr, focus, po_for):
 
 
 async def _status(uid, d, state, note, **counts):
+    log.info("own scan %s/%s «%s»: %s %s %s", uid[:12], d["id"], d.get("name"), state, note, counts or "")
     await db.own_signals.update_one({"user_id": uid, "id": d["id"]}, {"$set": {
         "scan": {"state": state, "note": note, "at": iso(), **counts}}})
