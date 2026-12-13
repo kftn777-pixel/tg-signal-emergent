@@ -273,7 +273,12 @@ async def stats_channels(days: int = Query(30, ge=1, le=365), u: dict = Depends(
                                 {"_id": 0, "channel_id": 1, "result": 1, "profit": 1}).to_list(100000)
     acc = {c["channel_id"]: c for c in (await compare_data(uid, since))["channels"]}
     out = []
-    for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", []):
+    chans = s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", [])
+    known = {c["id"] for c in chans}
+    for d in await db.own_signals.find({"user_id": uid}, {"_id": 0, "id": 1, "name": 1}).to_list(500):
+        if f"own:{d['id']}" not in known:
+            chans.append({"id": f"own:{d['id']}", "title": f"Свой: {d.get('name') or d['id'][:6]}"})
+    for c in chans:
         a = acc.get(c["id"]) or {}
         cid = str(c["id"])
         out.append({"id": c["id"], "title": c.get("title"), "kind": "youtube" if cid.startswith("yt:") else "own" if cid.startswith("own:") else "telegram",
