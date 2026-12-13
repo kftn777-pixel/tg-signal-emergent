@@ -559,6 +559,7 @@ async def frame(pid: str, body: FrameIn, u: dict = Depends(get_current_user)):
         b64 = body.image.split(",", 1)[-1]
         trades, bal, ann = await video.read_frame_ahead(b64) if p.get("ahead") else (*(await video.read_frame_full(b64)), [])
     except Exception as e:
+        log.warning("special frame %s: %s", pid, str(e)[:400])
         raise HTTPException(422, f"Кадр не прочитан: {str(e)[:120]}")
     if trades:
         _last_asset[pid] = (trades[-1]["asset"], trades[-1]["otc"])

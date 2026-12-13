@@ -2,7 +2,21 @@ import base64
 from dataclasses import dataclass
 from typing import AsyncIterator, Optional
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
+
+_NO_TEMP: set = set()
+
+
+async def _create(client, model: str, **kw):
+    """Some models accept only the default temperature; drop it once they reject it."""
+    if model not in _NO_TEMP:
+        try:
+            return await client.chat.completions.create(model=model, temperature=0.1, **kw)
+        except BadRequestError as e:
+            if "temperature" not in str(e):
+                raise
+            _NO_TEMP.add(model)
+    return await client.chat.completions.create(model=model, **kw)
 
 
 @dataclass
@@ -74,11 +88,7 @@ class LlmChat:
         if self.provider == "gemini":
             return await self._gemini(message)
         client = AsyncOpenAI(api_key=self.api_key)
-        response = await client.chat.completions.create(
-            model=self.model,
-            messages=self._openai_messages(message),
-            temperature=0.1,
-        )
+        response = await _create(client, self.model, messages=self._openai_messages(message))
         return response.choices[0].message.content or ""
 
     async def stream_message(self, message: UserMessage) -> AsyncIterator[object]:
@@ -89,12 +99,7 @@ class LlmChat:
             yield StreamDone()
             return
         client = AsyncOpenAI(api_key=self.api_key)
-        stream = await client.chat.completions.create(
-            model=self.model,
-            messages=self._openai_messages(message),
-            temperature=0.1,
-            stream=True,
-        )
+        stream = await _create(client, self.model, messages=self._openai_messages(message), stream=True)
         async for chunk in stream:
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
