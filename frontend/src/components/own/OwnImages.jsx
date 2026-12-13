@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { api, call } from "@/lib/api";
 import { inputCls, btnGhost } from "@/components/kit";
+import OwnVideos from "@/components/own/OwnVideos";
 
 const BASE = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -61,6 +62,7 @@ export default function OwnImages({ d, reload }) {
       {d.images.length === 0
         ? <div data-testid="own-images-optional" className="text-xs text-zinc-400 border border-dashed border-zinc-800 p-4">Изображения необязательны. Текст стратегии сохранён отдельно.</div>
         : <div data-testid="own-images" className="grid grid-cols-2 md:grid-cols-4 gap-2">{d.images.map((im) => <Img key={im.id} d={d} im={im} reload={reload} />)}</div>}
+      <OwnVideos d={d} reload={reload} />
       <div className="flex flex-col gap-1.5 border-t border-zinc-800 pt-2">
         <span className="label-x">Стратегия из YouTube-видео</span>
         {ytPoll && <div data-testid="own-yt-running" className="text-xs text-[#FACC15] animate-pulse">ИИ смотрит видео и пишет стратегию…</div>}

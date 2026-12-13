@@ -255,21 +255,26 @@ async def _yt_material(uid: str, vid: str) -> dict:
             "subs": subs[:20000], "audio": audio}
 
 
+async def _yt_text(uid: str, vid: str) -> tuple:
+    mat = await _yt_material(uid, vid)
+    speech = ""
+    if len(mat["audio"]) > 1000:
+        from tg_media import transcribe_audio
+        speech = (await transcribe_audio(mat["audio"], lang=None))[:30000]
+    if not speech and not mat["subs"]:
+        raise ValueError("В видео нет ни речи, ни субтитров — ИИ не из чего взять информацию")
+    parts = [f"Название видео: {mat['title']}", f"Описание видео: {mat['desc'] or '—'}"]
+    if mat["subs"]:
+        parts.append("Субтитры видео: " + mat["subs"])
+    if speech:
+        parts.append("Расшифровка речи: " + speech)
+    return mat, parts
+
+
 async def _yt_job(uid: str, sid: str, vid: str) -> None:
     link = f"https://www.youtube.com/watch?v={vid}"
     try:
-        mat = await _yt_material(uid, vid)
-        speech = ""
-        if len(mat["audio"]) > 1000:
-            from tg_media import transcribe_audio
-            speech = (await transcribe_audio(mat["audio"], lang=None))[:30000]
-        if not speech and not mat["subs"]:
-            raise ValueError("В видео нет ни речи, ни субтитров — ИИ не из чего написать стратегию")
-        parts = [f"Название видео: {mat['title']}", f"Описание видео: {mat['desc'] or '—'}"]
-        if mat["subs"]:
-            parts.append("Субтитры видео: " + mat["subs"])
-        if speech:
-            parts.append("Расшифровка речи: " + speech)
+        mat, parts = await _yt_text(uid, vid)
         chat = LlmChat(api_key=llm_key(), session_id=f"own-yt-{uuid.uuid4()}", system_message=YT_SYS).with_model(*model_for("openai", "gpt-5.4"))
         from llm_json import read_json
         parsed = await read_json(chat, UserMessage(text="\n\n".join(parts)), timeout=120)
@@ -299,6 +304,66 @@ async def from_youtube(body: YtLinkIn, u: dict = Depends(get_current_user)):
     await _sync_channel(_uid(u), d)
     asyncio.create_task(_yt_job(_uid(u), d["id"], vid))
     return _view(d)
+
+
+VID_SYS = """Ты — трейдер-аналитик бинарных опционов. Тебе дают расшифровку обучающего видео и текущее ТЗ стратегии трейдера.
+Составь конспект видео как источник знаний для составления сигнала: индикаторы с периодами и настройками, точные условия входа в покупку и продажу,
+подтверждения, фильтры и запреты, таймфрейм, экспирацию, типовые ошибки. Пиши только то, что сказано в видео, ничего не выдумывай; отметь, где видео дополняет или противоречит ТЗ.
+Верни ТОЛЬКО JSON: {"summary":"конспект по-русски"}. Если полезной торговой информации нет — верни {"error":"краткое объяснение по-русски"}."""
+MAX_VIDEOS = 5
+
+
+async def _video_job(uid: str, sid: str, item_id: str, vid: str) -> None:
+    try:
+        d = await _mine(uid, sid)
+        mat, parts = await _yt_text(uid, vid)
+        parts.insert(0, f"Текущее ТЗ стратегии «{d['name']}»: {d.get('description') or '—'}")
+        chat = LlmChat(api_key=llm_key(), session_id=f"own-vid-{uuid.uuid4()}", system_message=VID_SYS).with_model(*model_for("openai", "gpt-5.4"))
+        from llm_json import read_json
+        parsed = await read_json(chat, UserMessage(text="\n\n".join(parts)), timeout=120)
+        if not isinstance(parsed, dict) or not str(parsed.get("summary") or "").strip():
+            raise ValueError(str((parsed or {}).get("error") or "") or "ИИ не нашёл в видео торговой информации")
+        upd = {"videos.$.state": "done", "videos.$.title": mat["title"], "videos.$.summary": str(parsed["summary"])[:8000], "videos.$.finished": iso()}
+    except Exception as e:
+        log.warning("own video %s/%s: %s", sid, item_id, e)
+        upd = {"videos.$.state": "error", "videos.$.error": str(e)[:300], "videos.$.finished": iso()}
+    await db.own_signals.update_one({"user_id": uid, "id": sid, "videos.id": item_id}, {"$set": upd})
+
+
+@router.post("/signals/{sid}/videos")
+async def add_video(sid: str, body: YtLinkIn, u: dict = Depends(get_current_user)):
+    d = await _mine(_uid(u), sid)
+    vid = _vid_from_link(body.link)
+    if not vid:
+        raise HTTPException(422, "Это не похоже на ссылку YouTube-видео")
+    videos = d.get("videos") or []
+    if len(videos) >= MAX_VIDEOS:
+        raise HTTPException(400, f"Не больше {MAX_VIDEOS} обучающих видео на сигнал")
+    if any(v["vid"] == vid for v in videos):
+        raise HTTPException(400, "Это видео уже добавлено")
+    item = {"id": str(uuid.uuid4())[:8], "vid": vid, "link": f"https://www.youtube.com/watch?v={vid}", "state": "running", "started": iso()}
+    await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$push": {"videos": item}})
+    asyncio.create_task(_video_job(_uid(u), sid, item["id"], vid))
+    return _view({**d, "videos": videos + [item]})
+
+
+@router.post("/signals/{sid}/videos/{iid}/retry")
+async def retry_video(sid: str, iid: str, u: dict = Depends(get_current_user)):
+    d = await _mine(_uid(u), sid)
+    v = next((x for x in d.get("videos") or [] if x["id"] == iid), None)
+    if not v:
+        raise HTTPException(404, "Видео не найдено")
+    await db.own_signals.update_one({"user_id": _uid(u), "id": sid, "videos.id": iid},
+                                    {"$set": {"videos.$.state": "running", "videos.$.error": None, "videos.$.started": iso()}})
+    asyncio.create_task(_video_job(_uid(u), sid, iid, v["vid"]))
+    return {"ok": True}
+
+
+@router.delete("/signals/{sid}/videos/{iid}")
+async def del_video(sid: str, iid: str, u: dict = Depends(get_current_user)):
+    await _mine(_uid(u), sid)
+    await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$pull": {"videos": {"id": iid}}})
+    return {"ok": True}
 
 
 class SigUpd(BaseModel):
@@ -481,8 +546,9 @@ def _clean(r: dict) -> dict:
 @router.post("/signals/{sid}/train")
 async def train(sid: str, u: dict = Depends(get_current_user)):
     d = await _mine(_uid(u), sid)
-    if not d["images"] and len(d.get("description", "").strip()) < 20:
-        raise HTTPException(400, "Опишите стратегию подробнее (от 20 символов) или добавьте изображение")
+    videos = [v for v in d.get("videos") or [] if v.get("state") == "done" and v.get("summary")]
+    if not d["images"] and not videos and len(d.get("description", "").strip()) < 20:
+        raise HTTPException(400, "Опишите стратегию подробнее (от 20 символов), добавьте изображение или обучающее видео")
     imgs = []
     for im in d["images"][:12]:
         if im.get("path"):
@@ -502,6 +568,9 @@ async def train(sid: str, u: dict = Depends(get_current_user)):
     if not imgs and d["images"]:
         raise HTTPException(422, f"Ни одну из {len(d['images'])} картинок не удалось прочитать — перезагрузите их")
     notes = "\n".join(f"Картинка {i + 1}: {im['note']}" for i, im in enumerate(d["images"][:12]) if im.get("note"))
+    if videos:
+        notes += "\n\nКонспекты обучающих видео (дополнительный источник; при противоречии приоритет у ТЗ трейдера):\n" + "\n\n".join(
+            f"Видео {i + 1} «{v.get('title') or v['link']}»:\n{v['summary']}" for i, v in enumerate(videos))
     chat = LlmChat(api_key=llm_key(), session_id=f"own-{uuid.uuid4()}", system_message=RULE_SYS).with_model(*model_for("openai", "gpt-5.4"))
     try:
         from llm_json import read_json
@@ -511,7 +580,7 @@ async def train(sid: str, u: dict = Depends(get_current_user)):
         raise HTTPException(502, "ИИ не ответил или ответил не по формату — попробуйте ещё раз")
     rules = _clean(parsed)
     upd = {"rules": rules, "trained_at": iso(), "base_tf": rules["timeframe"] or 60, "history": None,
-           "active": False, "training_source": "images_and_text" if imgs else "text"}
+           "active": False, "training_source": ("images_and_text" if imgs else "text") + ("_and_video" if videos else "")}
     await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$set": upd})
     asyncio.create_task(run_history(_uid(u), sid))
     return _view({**d, **upd})
