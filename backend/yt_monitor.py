@@ -53,33 +53,41 @@ async def find_live(channel_url: str):
     return None
 
 
+def _player_details(text: str):
+    i = text.find("ytInitialPlayerResponse = ")
+    if i < 0:
+        return None
+    try:
+        pr, _ = json.JSONDecoder().raw_decode(text[i + len("ytInitialPlayerResponse = "):])
+    except ValueError:
+        return None
+    return pr.get("videoDetails") or {}
+
+
+async def _is_own_live(c, vid: str, cid: str) -> bool:
+    # The channel /live page may show someone else's recommended stream; trust only the watch page owner.
+    t = (await c.get(f"https://www.youtube.com/watch?v={vid}")).text
+    vd = _player_details(t) or {}
+    if vd.get("channelId"):
+        return bool(vd.get("isLive")) and vd["channelId"] == cid
+    owner = re.search(r'"videoOwnerRenderer".{0,1500}?"browseId":"(UC[\w-]{22})"', t)
+    return bool(owner) and owner.group(1) == cid and '"isLive":true' in t
+
+
 async def _find_live_once(channel_url: str):
     cid = channel_url.rstrip("/").split("/")[-1]
     async with _client() as c:
         r = await c.get(channel_url.rstrip("/") + "/live")
-    i = r.text.find("ytInitialPlayerResponse = ")
-    if i >= 0:
-        try:
-            pr, _ = json.JSONDecoder().raw_decode(r.text[i + len("ytInitialPlayerResponse = "):])
-            vd = pr.get("videoDetails") or {}
-            if vd.get("isLive") and vd.get("channelId") == cid:
-                return vd.get("videoId")
-            if vd:
-                return None
-        except ValueError:
-            pass
-    ep = re.search(r'"currentVideoEndpoint":\{.{0,600}?"url":"/watch\?v=([\w-]{11})', r.text)
-    if ep and '"isLive":true' in r.text and cid in r.text:
-        return ep.group(1)
-    m = re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', r.text)
-    i = r.text.find('"videoDetails":{')
-    if not m or i < 0:
-        return None
-    block = r.text[i:i + 20000]
-    owner = re.search(r'"channelId":"(UC[\w-]{22})"', block)
-    if '"isLive":true' not in block or not owner or owner.group(1) != cid:
-        return None
-    return m.group(1)
+        vd = _player_details(r.text)
+        if vd:
+            return vd.get("videoId") if vd.get("isLive") and vd.get("channelId") == cid else None
+        cands = [m.group(1) for m in (
+            re.search(r'"currentVideoEndpoint":\{.{0,600}?"url":"/watch\?v=([\w-]{11})', r.text),
+            re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', r.text)) if m]
+        for vid in dict.fromkeys(cands):
+            if await _is_own_live(c, vid, cid):
+                return vid
+    return None
 
 
 class ChatMonitor:
@@ -115,8 +123,12 @@ class ChatMonitor:
             if not (key and ver and cont):
                 raise RuntimeError("Чат эфира недоступен")
             key, ver, cont = key.group(1), ver.group(1), cont.group(1)
-            first, misses = True, 0
+            first, misses, recheck = True, 0, time.time() + 120
             while cont:
+                if time.time() > recheck:
+                    recheck = time.time() + 120
+                    if await find_live(self.url) != vid:
+                        return
                 body = {"context": {"client": {"clientName": "WEB", "clientVersion": ver}}, "continuation": cont}
                 j = (await c.post(f"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key={key}&prettyPrint=false", json=body)).json()
                 lc = j.get("continuationContents", {}).get("liveChatContinuation")
