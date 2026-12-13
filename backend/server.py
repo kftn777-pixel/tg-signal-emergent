@@ -750,7 +750,9 @@ async def stats(u: dict = Depends(get_current_user)):
     accounts = {a["strategy"]: a for a in await db.virtual_accounts.find({"user_id": uid}, {"_id": 0}).to_list(10)}
     reset = s.get("virtual_reset_at")
     vq = {"user_id": uid, "kind": "virtual", **({"$or": [{"opened_at": {"$gte": reset}}, {"closed_at": {"$gte": reset}}]} if reset else {})}
-    vrows = (await db.trades.find(vq, {"_id": 0}).sort("closed_at", -1).to_list(6000))[::-1]
+    all_vrows = (await db.trades.find(vq, {"_id": 0}).sort("closed_at", -1).to_list(6000))[::-1]
+    shadow_rows = [r for r in all_vrows if r.get("strategy") == engine.REAL_SHADOW_STRATEGY]
+    vrows = [r for r in all_vrows if r.get("strategy") in STRATEGIES]
     strategies = {}
     for st in STRATEGIES:
         rows = [r for r in vrows if r["strategy"] == st]
@@ -787,7 +789,9 @@ async def stats(u: dict = Depends(get_current_user)):
     ts_rows = await db.trades.find(
         {"user_id": uid, "kind": "virtual", "strategy": "fixed", "status": "closed", "overlap": {"$ne": True}, "opened_at": {"$gte": iso(now() - timedelta(days=30))}},
         {"_id": 0, "result": 1, "opened_at": 1, "closed_at": 1, "channel_id": 1}).to_list(20000)
-    return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
+    po = po_for(uid)
+    real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False), "delay_s": await engine.demo_delay_average(uid)}
+    return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "real_shadow": real_shadow, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
             "channels": ch_names, "time_stats": chartx.time_stats(ts_rows, s["signal_tz"]),
             "per_channel": chartx.per_channel(vrows, ts_rows, titles, start, list(STRATEGIES), s["signal_tz"])}
 

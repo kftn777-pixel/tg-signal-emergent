@@ -38,6 +38,29 @@ function StratCard({ k, d, start }) {
   );
 }
 
+function RealShadowCard({ data }) {
+  const profit = data?.profit ?? 0;
+  const positive = profit >= 0;
+  return (
+    <div data-testid="real-shadow-card" className="border border-amber-500/30 bg-amber-500/5 p-3 flex flex-col gap-2 relative">
+      <span className="absolute left-0 top-0 h-full w-0.5 bg-[#F5A623]" />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold">REAL · виртуальная сверка</span>
+        <span className={`text-[10px] font-mono ${data?.connected ? "text-[#00E676]" : "text-zinc-500"}`}>{data?.connected ? "REAL подключён" : "ожидает REAL"}</span>
+      </div>
+      <div className={`font-mono tabular-nums text-lg ${positive ? "text-[#00E676]" : "text-[#FF3B30]"}`} data-testid="real-shadow-profit">{positive ? "+" : ""}{fmt(profit)}</div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-mono text-zinc-400 border-t border-amber-500/20 pt-2">
+        <span>СД <b className="text-zinc-100">{data?.trades ?? 0}</b></span>
+        <span>W <b className="text-[#00E676]">{data?.wins ?? 0}</b></span>
+        <span>L <b className="text-[#FF3B30]">{data?.losses ?? 0}</b></span>
+        <span>WR <b className="text-zinc-100">{fmt(data?.winrate, 1)}%</b></span>
+        <span>Задержка DEMO <b className="text-zinc-100">{data?.delay_s ? `${fmt(data.delay_s, 1)} с` : "—"}</b></span>
+      </div>
+      {!data?.connected && <div className="text-[10px] text-zinc-500">Подключите REAL-счёт, чтобы получать виртуальный результат без размещения ставки.</div>}
+    </div>
+  );
+}
+
 export default function VirtualDemo({ stats, refresh }) {
   const start = stats?.start_balance ?? 50000;
   const [byCh, setByCh] = useState(true);
@@ -62,6 +85,7 @@ export default function VirtualDemo({ stats, refresh }) {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
         {Object.keys(STRATEGY_LABELS).map((k) => <StratCard key={k} k={k} d={stats?.strategies?.[k]} start={start} />)}
       </div>
+      <div className="mb-3"><RealShadowCard data={stats?.real_shadow} /></div>
       <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 mb-1">
         <label className="flex items-center gap-1.5">Линии по каналам <Switch data-testid="equity-by-channel" checked={byCh} onCheckedChange={setByCh} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
         <label className="flex items-center gap-1.5">Фон: удачные часы и дни <Switch data-testid="equity-shade" checked={shade} onCheckedChange={setShade} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>

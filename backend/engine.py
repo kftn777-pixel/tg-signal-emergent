@@ -16,6 +16,7 @@ import prices
 import volatility
 
 log = logging.getLogger("engine")
+REAL_SHADOW_STRATEGY = "real_shadow"
 
 BYPASS_KEYS = ("focus", "channel_pause", "schedule", "loss_streak", "daily_limits", "volatility", "red_zone", "snapshot")
 
@@ -1033,6 +1034,47 @@ async def virtual_close(uid: str, p: dict, t_open: float, open_p, src):
     return open_p, None, src
 
 
+async def demo_delay_average(uid: str) -> float:
+    rows = await db.trades.find(
+        {"user_id": uid, "kind": "pocket", "account": "demo", "status": "closed", "delay.lag_s": {"$exists": True}},
+        {"_id": 0, "delay.lag_s": 1},
+    ).sort("closed_at", -1).limit(3).to_list(3)
+    values = [max(0.0, float(r["delay"]["lag_s"])) for r in rows if isinstance(r.get("delay", {}).get("lag_s"), (int, float))]
+    return round(sum(values) / len(values), 1) if values else 0.0
+
+
+async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
+    if delay_s:
+        await asyncio.sleep(delay_s)
+    po = po_for(ctx["uid"])
+    if not po.connected or po.is_demo is not False:
+        return None
+    t_open = time.time()
+    open_p, src = await prices.live_price(ctx["uid"], p["po_asset"])
+    if open_p is None:
+        return None
+    payout, pay_src = await prices.payout_now(ctx["uid"], p["po_asset"])
+    amount = round(max(1.0, float(s["fixed_amount"])), 2)
+    t = {**base_trade(ctx, p, "virtual", REAL_SHADOW_STRATEGY, amount, None),
+         "shadow": True, "shadow_account": "real", "shadow_delay_s": delay_s,
+         "payout": payout, "payout_source": pay_src, "open_price": open_p,
+         "close_price": None, "price_source": src, "balance_after": None}
+    await db.trades.insert_one(dict(t))
+    await asyncio.sleep(p["expiry_seconds"])
+    close_p, close_src = await prices.live_price(ctx["uid"], p["po_asset"])
+    if close_p is None:
+        _, close_p, close_src = await virtual_close(ctx["uid"], p, t_open, open_p, src)
+    if close_p is None:
+        await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия REAL-счёта"}})
+        return None
+    res = outcome(t["direction"], open_p, close_p)
+    profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
+    await db.trades.update_one({"id": t["id"]}, {"$set": {
+        "open_price": open_p, "close_price": close_p, "price_source": close_src or src,
+        "status": "closed", "result": res, "profit": profit, "closed_at": iso()}})
+    return None
+
+
 async def run_virtual(ctx: dict, p: dict, s: dict):
     uid = ctx["uid"]
     ctx["vol"] = await _vol_until(ctx, p)
@@ -1063,7 +1105,9 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
              "vol_blocked": volatility.blocked_by(th, ctx.get("vol")), "payout": payout, "payout_source": pay_src, "open_price": open_p, "close_price": None, "price_source": src, "balance_after": None}
         await db.trades.insert_one(dict(t))
         trades.append(t)
+    shadow_task = asyncio.create_task(run_real_shadow(ctx, p, s, await demo_delay_average(uid)))
     if not trades:
+        await shadow_task
         return "Виртуально: нет исходных ставок для перекрытия" if p.get("overlap") else None
     await asyncio.sleep(p["expiry_seconds"])
     open_p, close_p, src = await virtual_close(uid, p, t_open, open_p, src)
@@ -1084,6 +1128,7 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
         await db.trades.update_one({"id": t["id"]}, {"$set": {
             "open_price": open_p, "close_price": close_p, "price_source": src, "status": "closed", "result": res, "profit": profit,
             "balance_after": round(acc["balance"], 2), "closed_at": iso()}})
+    await shadow_task
     return None
 
 

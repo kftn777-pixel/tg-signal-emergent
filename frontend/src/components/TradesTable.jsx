@@ -11,6 +11,7 @@ function channelName(trade) {
 }
 
 function strategyName(strategy) {
+  if (strategy === "real_shadow") return "REAL · виртуальная сверка";
   return STRATEGY_LABELS[strategy] || strategy || "Без стратегии";
 }
 
