@@ -22,6 +22,8 @@ class S:
 
     def kd(self, p: tuple):
         if p not in self._kd:
+            if len(self._kd) > 48:
+                self._kd = {self.base: self._kd[self.base]} if self.base in self._kd else {}
             self._kd[p] = cr.stoch_kd(self.c, *p)
         return self._kd[p]
 
@@ -178,16 +180,35 @@ def analyze(raw: list, rules: dict, tz_off_h: int = 0) -> dict:
     return {"score": sc, "bad": bad, "good": good, "losers": list(reversed(losers)), "series": len(series)}
 
 
-ADD = [{"t": "body", "i": -1, "op": ">", "v": 0.4}, {"t": "rsi", "period": 14, "op": ">", "v": 60},
-       {"t": "trend", "dir": "up", "lookback": 10, "min_pct": 0.05}, {"t": "bb", "side": "upper", "period": 20, "k": 2.0}]
-SPACE = {"stoch_double": {"level": (65, 92, 1), "lookback": (12, 60, 1), "min_dip": (1, 25, 1)},
-         "stoch_cross": {"within": (1, 5, 1), "zone": (35, 65, 1)},
-         "vortex_align": {"within": (1, 5, 1), "fast_period": (2, 5, 1), "slow_period": (10, 30, 1)},
-         "stoch": {"v": (60, 95, 1)},
+STK = {"period": (5, 30, 1), "smooth": (1, 6, 1), "d": (1, 6, 1)}
+SPACE = {"stoch_double": {"level": (65, 92, 1), "lookback": (12, 60, 1), "min_dip": (1, 25, 1), **STK},
+         "stoch_cross": {"within": (1, 5, 1), "zone": (35, 65, 1), **STK},
+         "stoch": {"v": (5, 95, 1), **STK},
+         "vortex": {"period": (2, 30, 1), "within": (1, 5, 1)},
+         "vortex_align": {"within": (1, 5, 1), "fast_period": (2, 7, 1), "slow_period": (8, 40, 1)},
          "double": {"lookback": (15, 80, 1), "tol_pct": (0.03, 0.5, 0.01)},
-         "rsi": {"v": (10, 90, 1)}, "bb": {"k": (1.0, 3.0, 0.1)}, "trend": {"lookback": (3, 40, 1), "min_pct": (0.0, 0.5, 0.01)},
+         "rsi": {"v": (10, 90, 1), "period": (3, 30, 1)}, "bb": {"k": (1.0, 3.5, 0.1), "period": (10, 40, 1)},
+         "trend": {"lookback": (3, 40, 1), "min_pct": (0.0, 0.5, 0.01)},
          "breakout": {"lookback": (5, 60, 1)}, "level": {"lookback": (10, 80, 1), "tol_pct": (0.005, 0.1, 0.005)},
-         "ema_cross": {"within": (1, 5, 1)}, "body": {"v": (0.1, 0.9, 0.05)}, "wick": {"v": (0.1, 0.9, 0.05)}}
+         "ema_cross": {"within": (1, 5, 1), "fast": (3, 20, 1), "slow": (15, 60, 1)}, "price_vs_ema": {"period": (10, 200, 1)},
+         "body": {"v": (0.05, 0.95, 0.05), "i": (-3, -1, 1)}, "wick": {"v": (0.05, 0.95, 0.05), "i": (-3, -1, 1)}}
+CHOICES = {"stoch": {"op": ["<", ">"], "line": ["k", "d"]}, "rsi": {"op": ["<", ">"]}, "body": {"op": ["<", ">"]},
+           "wick": {"op": ["<", ">"], "side": ["upper", "lower"]}, "bb": {"side": ["upper", "lower"]},
+           "breakout": {"side": ["high", "low"]}, "level": {"side": ["support", "resistance"]},
+           "double": {"side": ["top", "bottom"]}, "stoch_double": {"side": ["top", "bottom"]}, "price_vs_ema": {"side": ["above", "below"]}}
+COLORS = ["green", "red", "doji", "any"]
+
+
+def _add_opts(call: bool) -> list:
+    up, hi = ("up", "upper") if call else ("down", "lower")
+    return [{"t": "body", "i": -1, "op": ">", "v": 0.4}, {"t": "rsi", "period": 14, "op": "<" if call else ">", "v": 50},
+            {"t": "trend", "dir": up, "lookback": 10, "min_pct": 0.05}, {"t": "bb", "side": "upper", "period": 20, "k": 2.0},
+            {"t": "wick", "i": -1, "side": "lower" if call else "upper", "op": ">", "v": 0.3},
+            {"t": "ema_cross", "dir": up, "fast": 9, "slow": 21, "within": 2}, {"t": "price_vs_ema", "side": "above" if call else "below", "period": 50},
+            {"t": "stoch_cross", "dir": up, "zone": 50, "within": 2, "period": 14, "smooth": 3, "d": 3},
+            {"t": "vortex", "dir": up, "period": 14, "within": 2}, {"t": "vortex_align", "dir": up, "fast_period": 2, "slow_period": 14, "within": 2},
+            {"t": "breakout", "side": "high" if call else "low", "lookback": 20}, {"t": "level", "side": "support" if call else "resistance", "lookback": 30, "tol_pct": 0.02},
+            {"t": "stoch", "line": "k", "op": "<" if call else ">", "v": 50, "period": 14, "smooth": 3, "d": 3}, {"t": "colors", "seq": ["green" if call else "red"]}]
 
 
 def _step(lo, hi, st, cur, rnd, scale=None):
@@ -197,25 +218,53 @@ def _step(lo, hi, st, cur, rnd, scale=None):
     return int(v) if isinstance(st, int) else v
 
 
+def _tweak(k: dict, rnd: random.Random, scale) -> str:
+    """Change one setting of a condition: a number within its range, a choice, or one candle of a colour sequence."""
+    t = k.get("t")
+    if t == "colors":
+        seq = list(k.get("seq") or [])
+        x = rnd.random()
+        if seq and x < 0.6:
+            j = rnd.randrange(len(seq))
+            seq[j] = rnd.choice([c for c in COLORS if c != seq[j]])
+        elif x < 0.8 and len(seq) < 6:
+            seq.insert(0, rnd.choice(COLORS))
+        elif len(seq) > 1:
+            seq.pop(0)
+        k["seq"] = seq
+        return "свечи=" + "/".join(seq)
+    sp, ch = SPACE.get(t) or {}, CHOICES.get(t) or {}
+    keys = list(sp) + list(ch)
+    if not keys:
+        return ""
+    p = rnd.choice(keys)
+    if p in ch:
+        k[p] = rnd.choice([v for v in ch[p] if v != k.get(p)] or ch[p])
+    else:
+        lo, hi, st = sp[p]
+        k[p] = _step(lo, hi, st, k.get(p, (lo + hi) / 2), rnd, scale)
+        if t == "ema_cross" and int(k.get("fast", 9)) >= int(k.get("slow", 21)):
+            k["fast"], k["slow"] = min(int(k.get("slow", 21)) - 1, 20), max(int(k.get("fast", 9)) + 1, 15)
+        if t == "vortex_align" and int(k.get("fast_period", 2)) >= int(k.get("slow_period", 14)):
+            k["slow_period"] = int(k["fast_period"]) + 6
+    return f"{t}.{p}={k[p]}"
+
+
 def mutate(rules: dict, rnd: random.Random, hours_bad: list, scale: float = None) -> tuple:
     r = copy.deepcopy(rules)
-    conds = r.get("conditions") or []
+    conds = r.setdefault("conditions", [])
     what = []
     for _ in range(rnd.choice([1, 1, 2, 3])):
         x = rnd.random()
         if x < 0.55 and conds:
-            k = rnd.choice(conds)
-            sp = SPACE.get(k.get("t"))
-            if sp:
-                p = rnd.choice(list(sp))
-                lo, hi, st = sp[p]
-                k[p] = _step(lo, hi, st, k.get(p, (lo + hi) / 2), rnd, scale)
-                what.append(f"{k['t']}.{p}={k[p]}")
-        elif 0.67 <= x < 0.75 and len(conds) < 7:
+            w = _tweak(rnd.choice(conds), rnd, scale)
+            if w:
+                what.append(w)
+        elif 0.67 <= x < 0.75 and len(conds) < 8:
             have = {k.get("t") for k in conds}
-            opts = [k for k in ADD if k["t"] not in have]
+            opts = [k for k in _add_opts(r.get("direction") == "call") if k["t"] not in have]
             if opts:
-                k = copy.deepcopy(rnd.choice(opts))
+                k = rnd.choice(opts)
                 conds.append(k)
                 what.append(f"+ фильтр {k['t']}")
         elif x < 0.67 and len(conds) > 1:
@@ -225,21 +274,30 @@ def mutate(rules: dict, rnd: random.Random, hours_bad: list, scale: float = None
                 k["off"] = not k.get("off")
                 what.append(f"{k['t']} {'выкл' if k['off'] else 'вкл'}")
         elif x < 0.85:
-            if rnd.random() < 0.5:
+            y = rnd.random()
+            if y < 0.3:
                 r["expiry_mode"] = "stoch_halfwave" if r.get("expiry_mode") != "stoch_halfwave" else "fixed"
                 what.append(f"экспирация={r['expiry_mode']}")
-            elif r.get("expiry_mode") == "stoch_halfwave":
-                r["expiry_mult"] = _step(0.4, 1.6, 0.05, r.get("expiry_mult", 1), rnd, scale)
+            elif r.get("expiry_mode") == "stoch_halfwave" and y < 0.65:
+                r["expiry_mult"] = _step(0.3, 2.0, 0.05, r.get("expiry_mult", 1), rnd, scale)
                 what.append(f"множитель экспирации={r['expiry_mult']}")
+            elif r.get("expiry_mode") == "stoch_halfwave":
+                st = list(r.get("stoch") or [14, 3, 3])[:3]
+                j = rnd.randrange(3)
+                lo, hi, s_ = list(STK.values())[j]
+                st[j] = _step(lo, hi, s_, st[j], rnd, scale)
+                r["stoch"] = st
+                what.append(f"стохастик экспирации={'/'.join(map(str, st))}")
             else:
-                r["expiry_candles"] = rnd.randint(1, 6)
+                r["expiry_candles"] = _step(1, 6, 1, r.get("expiry_candles", 1), rnd, scale or 0.3) if rnd.random() < 0.7 else rnd.randint(1, 6)
                 what.append(f"экспирация={r['expiry_candles']} св.")
         else:
             sk = set(r.get("skip_hours_utc") or [])
-            h = rnd.choice(hours_bad or list(range(24)))
+            h = rnd.choice(hours_bad if hours_bad and rnd.random() < 0.7 else list(range(24)))
             sk ^= {h}
-            r["skip_hours_utc"] = sorted(sk)
-            what.append(f"{'не торговать' if h in sk else 'торговать'} в {h:02d}ч UTC")
+            if len(sk) < 24:
+                r["skip_hours_utc"] = sorted(sk)
+                what.append(f"{'не торговать' if h in sk else 'торговать'} в {h:02d}ч UTC")
     return r, what
 
 
