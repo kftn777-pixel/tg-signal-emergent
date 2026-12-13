@@ -11,7 +11,7 @@ IDLE_MIN = 90
 
 
 def _cid(raw: str):
-    if str(raw).startswith(("yt:", "own:")):
+    if str(raw).startswith(("yt:", "own:", "proj:")):
         return raw
     try:
         return int(raw)
@@ -273,10 +273,18 @@ async def stats_channels(days: int = Query(30, ge=1, le=365), u: dict = Depends(
                                 {"_id": 0, "channel_id": 1, "result": 1, "profit": 1}).to_list(100000)
     acc = {c["channel_id"]: c for c in (await compare_data(uid, since))["channels"]}
     out = []
-    for c in s["tg_channels"] + s.get("yt_channels", []):
+    for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", []):
         a = acc.get(c["id"]) or {}
-        out.append({"id": c["id"], "title": c.get("title"), "kind": "youtube" if str(c["id"]).startswith("yt:") else "telegram",
+        cid = str(c["id"])
+        out.append({"id": c["id"], "title": c.get("title"), "kind": "youtube" if cid.startswith("yt:") else "own" if cid.startswith("own:") else "telegram",
                     **_agg([r for r in rows if r.get("channel_id") == c["id"]]), "reports": a.get("reports", 0), "match_rate": a.get("match_rate")})
+    projects = await db.projects.find({"user_id": uid}, {"_id": 0, "id": 1, "name": 1}).to_list(500)
+    if projects:
+        sp = await db.trades.find({"user_id": uid, "kind": "special", "status": "closed", "opened_at": {"$gte": since}},
+                                  {"_id": 0, "project_id": 1, "result": 1, "profit": 1}).to_list(100000)
+        for p in projects:
+            out.append({"id": f"proj:{p['id']}", "title": p.get("name"), "kind": "special",
+                        **_agg([r for r in sp if r.get("project_id") == p["id"]]), "reports": 0, "match_rate": None})
     return sorted(out, key=lambda x: -x["trades"])
 
 
@@ -286,7 +294,9 @@ async def stats_channel(channel_id: str, days: int = Query(30, ge=1, le=365), u:
     s = await get_settings(uid)
     z = ZoneInfo(s["signal_tz"])
     since = iso(now() - timedelta(days=days))
-    rows = await db.trades.find({"user_id": uid, "channel_id": cid, "kind": "virtual", "strategy": "fixed", "status": "closed", "opened_at": {"$gte": since}},
+    special = str(cid).startswith("proj:")
+    q = ({"kind": "special", "project_id": cid[5:]} if special else {"channel_id": cid, "kind": "virtual", "strategy": "fixed"})
+    rows = await db.trades.find({"user_id": uid, **q, "status": "closed", "opened_at": {"$gte": since}},
                                 {"_id": 0, "result": 1, "profit": 1, "opened_at": 1, "asset": 1, "overlap": 1, "direction": 1, "candle_check": 1}).sort("opened_at", 1).to_list(50000)
     base = [r for r in rows if not r.get("overlap")]
     hist, run = [], 0.0
@@ -312,6 +322,6 @@ async def stats_channel(channel_id: str, days: int = Query(30, ge=1, le=365), u:
     for r in base:
         pairs.setdefault(r["asset"].replace("_otc", " OTC"), []).append(r)
     pairs = sorted(({"asset": k, **_agg(v)} for k, v in pairs.items()), key=lambda x: -x["trades"])[:12]
-    acc = await compare_data(uid, since, cid)
+    acc = {"channels": [], "mismatches": []} if special else await compare_data(uid, since, cid)
     return {"channel_id": cid, "tz": s["signal_tz"], "summary": _agg(base), "with_overlaps": _agg(rows), "daily": daily, "hours": hours,
             "pairs": pairs, "series": _series(rows), "history": hist, "checks": checks, "accuracy": (acc["channels"] or [None])[0], "mismatches": acc["mismatches"][:10]}
