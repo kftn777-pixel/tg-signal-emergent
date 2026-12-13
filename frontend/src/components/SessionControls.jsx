@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { btnPrimary, btnGhost, inputCls } from "@/components/kit";
 
+const EXP_PRESETS = [[5, "5 с"], [15, "15 с"], [30, "30 с"], [60, "1 мин"], [120, "2 мин"], [180, "3 мин"], [300, "5 мин"], [600, "10 мин"], [900, "15 мин"], [1800, "30 мин"], [3600, "1 ч"]];
+
 const btn = "text-[10px] border border-zinc-800 px-1 h-6 inline-flex items-center gap-1";
 
 function DirChoice({ onPick, onClose, title, testPrefix }) {
@@ -34,6 +36,7 @@ export function SessionStartButton({ c }) {
   const [otc, setOtc] = useState("auto");
   const reset = () => { setOpen(false); setAsset(""); setT(""); setDir(null); setExpMin(""); setExpSec(""); setAmount(""); setOtc("auto"); };
   const expiry = (parseInt(expMin, 10) || 0) * 60 + (parseInt(expSec, 10) || 0);
+  const setExp = (sec) => { setExpMin(sec >= 60 ? String(Math.floor(sec / 60)) : ""); setExpSec(sec % 60 ? String(sec % 60) : ""); };
   const amt = parseFloat(amount.replace(",", "."));
   const timeOk = !t.trim() || /^\d{1,2}[:.]\d{2}$/.test(t.trim());
   const expOk = !expiry || (expiry >= 5 && expiry <= 14400);
@@ -87,7 +90,18 @@ export function SessionStartButton({ c }) {
                 </div>
               </div>
               <div className="flex flex-col gap-1">
-                <span className="text-zinc-400 text-[11px]">Экспирация (пусто — из настроек канала)</span>
+                <span className="text-zinc-400 text-[11px]">Период экспирации (пусто — из настроек канала)</span>
+                <div className="flex flex-wrap gap-1">
+                  {EXP_PRESETS.map(([sec, label]) => (
+                    <button key={sec} type="button" data-testid={`session-start-exp-${sec}`} onClick={() => setExp(sec)}
+                      className={`h-6 px-2 text-[10px] border transition-colors ${expiry === sec ? "border-[#00E676] text-[#00E676]" : "border-zinc-800 text-zinc-400 hover:text-zinc-200"}`}>
+                      {label}
+                    </button>
+                  ))}
+                  {expiry > 0 && (
+                    <button type="button" data-testid="session-start-exp-clear" onClick={() => setExp(0)} className="h-6 px-2 text-[10px] border border-zinc-800 text-zinc-500 hover:text-zinc-200">сброс</button>
+                  )}
+                </div>
                 <div className="flex gap-2 items-center">
                   <Input data-testid="session-start-exp-min" className={`${inputCls} h-8 text-xs ${expOk ? "" : "border-red-500"}`} value={expMin} onChange={(e) => setExpMin(e.target.value.replace(/\D/g, ""))} placeholder="мин" inputMode="numeric" />
                   <span className="text-zinc-500">:</span>
