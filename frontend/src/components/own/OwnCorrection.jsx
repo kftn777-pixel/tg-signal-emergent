@@ -21,6 +21,12 @@ function CorrConfig({ c, sid, onSaved }) {
     const body = { iters: Math.min(c.max_iters || 10000000, Math.max(1, parseInt(iters, 10) || 100)), auto_iters: auto, step_pct: Math.min(50, Math.max(0, parseFloat(step) || 0)), ...patch };
     if (await call(() => api.put(`/own/signals/${sid}/correction/config`, body), "Настройки коррекции сохранены")) onSaved();
   };
+  const bump = (mult, add = 0) => {
+    const cur = Math.max(1, parseInt(iters, 10) || 100);
+    const v = Math.min(c.max_iters || 10000000, Math.max(1, mult ? Math.round(cur * mult) : cur + add));
+    setIters(String(v));
+    save({ iters: v });
+  };
   const autoStep = !parseFloat(step);
   const dis = !!c.running;
   return (
@@ -35,7 +41,13 @@ function CorrConfig({ c, sid, onSaved }) {
           <>
             <div className="flex items-center gap-1.5">
               <span className="text-zinc-400 whitespace-nowrap">Итераций</span>
+              <button data-testid="own-corr-iters-down" disabled={dis || Number(iters) <= 1} onClick={() => bump(0.1)} title="Уменьшить в 10 раз"
+                className="h-7 px-2 border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors disabled:opacity-40">÷10</button>
               <Input data-testid="own-corr-iters" disabled={dis} type="number" min={1} max={10000000} value={iters} onChange={(e) => setIters(e.target.value)} onBlur={() => save()} className={`${inputCls} h-7 text-[11px]`} />
+              <button data-testid="own-corr-iters-up" disabled={dis || Number(iters) >= (c.max_iters || 10000000)} onClick={() => bump(10)} title="Увеличить в 10 раз"
+                className="h-7 px-2 border border-[#00E676]/40 text-[#00E676] hover:bg-[#00E676]/10 transition-colors disabled:opacity-40">×10</button>
+              <button data-testid="own-corr-iters-plus" disabled={dis || Number(iters) >= (c.max_iters || 10000000)} onClick={() => bump(0, 1000)} title="Добавить 1000"
+                className="h-7 px-2 whitespace-nowrap border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors disabled:opacity-40">+1000</button>
             </div>
             <div className="flex flex-wrap gap-1">{PRESETS.map((p) => (
               <button key={p} data-testid={`own-corr-preset-${p}`} disabled={dis} onClick={() => { setIters(String(p)); save({ iters: p }); }}
