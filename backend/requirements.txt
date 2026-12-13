@@ -26,7 +26,6 @@ dnspython==2.9.2
 docstring_parser==0.18.0
 ecdsa==0.19.2
 email-validator==2.3.0
-emergentintegrations==0.2.2
 execnet==2.1.2
 fastapi==0.110.1
 fastuuid==0.14.0
@@ -67,7 +66,6 @@ jsonschema-specifications==2025.9.1
 kiwisolver==1.5.1
 lazy-importer==0.1.0
 librt==0.16.0
-litellm @ https://customer-assets.emergentagent.com/internal-asset/library/litellm-1.80.0-py3-none-any.whl
 markdown-it-py==4.2.0
 MarkupSafe==3.0.4
 matplotlib==3.11.2
