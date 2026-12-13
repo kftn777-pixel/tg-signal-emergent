@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { ImagePlus, Trash2 } from "lucide-react";
+import { useRef, useState, useEffect } from "react";
+import { ImagePlus, Trash2, Youtube } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { api, call } from "@/lib/api";
@@ -25,6 +25,15 @@ function Img({ d, im, reload }) {
 export default function OwnImages({ d, reload }) {
   const ref = useRef(null);
   const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState("");
+  const [ytBusy, setYtBusy] = useState(false);
+  const yt = d.yt || {};
+  const ytPoll = yt.state === "running";
+  useEffect(() => {
+    if (!ytPoll) return;
+    const t = setInterval(reload, 5000);
+    return () => clearInterval(t);
+  }, [ytPoll, reload]);
   const upload = async (files) => {
     if (!files?.length) return;
     const fd = new FormData();
@@ -34,6 +43,13 @@ export default function OwnImages({ d, reload }) {
     setBusy(false);
     ref.current.value = "";
     reload();
+  };
+  const fromYt = async () => {
+    if (!link.trim()) return;
+    setYtBusy(true);
+    const r = await call(() => api.post("/own/signals/youtube", { link: link.trim() }), "Создаю сигнал — ИИ смотрит видео…");
+    setYtBusy(false);
+    if (r) setLink("");
   };
   return (
     <div className="flex flex-col gap-2">
@@ -45,6 +61,18 @@ export default function OwnImages({ d, reload }) {
       {d.images.length === 0
         ? <div data-testid="own-images-optional" className="text-xs text-zinc-400 border border-dashed border-zinc-800 p-4">Изображения необязательны. Текст стратегии сохранён отдельно.</div>
         : <div data-testid="own-images" className="grid grid-cols-2 md:grid-cols-4 gap-2">{d.images.map((im) => <Img key={im.id} d={d} im={im} reload={reload} />)}</div>}
+      <div className="flex flex-col gap-1.5 border-t border-zinc-800 pt-2">
+        <span className="label-x">Стратегия из YouTube-видео</span>
+        {ytPoll && <div data-testid="own-yt-running" className="text-xs text-[#FACC15] animate-pulse">ИИ смотрит видео и пишет стратегию…</div>}
+        {yt.state === "error" && <div data-testid="own-yt-error" className="text-xs text-[#FF3B30]">{yt.error}</div>}
+        {yt.state === "done" && <div data-testid="own-yt-done" className="text-xs text-[#00E676]">Стратегия написана по видео{yt.title ? ` «${yt.title}»` : ""} — проверьте ТЗ ниже и нажмите «Составить правила».</div>}
+        <div className="flex items-center gap-1.5">
+          <Input data-testid="own-yt-link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="Ссылка на YouTube-видео со стратегией"
+            className={`${inputCls} h-7 text-[10px] flex-1`} onKeyDown={(e) => e.key === "Enter" && fromYt()} />
+          <Button data-testid="own-yt-btn" disabled={ytBusy || ytPoll || !link.trim()} onClick={fromYt} className={`${btnGhost} h-7 whitespace-nowrap`}><Youtube size={12} className="mr-1" />{ytBusy ? "Создаю…" : "Из видео"}</Button>
+        </div>
+        <span className="text-[10px] text-zinc-500">Создаст новый сигнал: ИИ послушает видео (речь и субтитры) и напишет текст стратегии. Видео до 10 минут.</span>
+      </div>
     </div>
   );
 }

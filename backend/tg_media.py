@@ -109,8 +109,8 @@ async def extract_audio_to_wav(data: bytes, timeout: int = 20) -> bytes:
 
 # ── Whisper transcription ──────────────────────────────────────────────────────
 
-async def transcribe_audio(data: bytes) -> str:
-    """Transcribe audio bytes (any format) to text via Whisper."""
+async def transcribe_audio(data: bytes, lang: str = "ru") -> str:
+    """Transcribe audio bytes (any format) to text via Whisper. lang=None lets Whisper detect the language."""
     wav = await extract_audio_to_wav(data)
     if len(wav) > 25 * 1024 * 1024:
         raise ValueError("Аудио больше 25 МБ после конвертации")
@@ -121,7 +121,7 @@ async def transcribe_audio(data: bytes) -> str:
         f.flush()
         f.seek(0)
         resp = await stt.transcribe(file=open(f.name, "rb"), model="whisper-1",
-                                    response_format="json", language="ru")
+                                    response_format="json", **({"language": lang} if lang else {}))
     return (resp.text or "").strip()
 
 

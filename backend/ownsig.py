@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import List, Optional
@@ -167,15 +168,136 @@ class SigIn(BaseModel):
     description: str = Field("", max_length=20000)
 
 
+def _own_doc(uid: str, name: str, description: str) -> dict:
+    return {"id": str(uuid.uuid4())[:8], "user_id": uid, "name": name.strip(), "description": description.strip(), "images": [],
+            "rules": None, "active": False, "real": False, "timeframes": TFS, "created_at": iso(),
+            "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 30000}
+
+
 @router.post("/signals")
 async def create(body: SigIn, u: dict = Depends(get_current_user)):
-    d = {"id": str(uuid.uuid4())[:8], "user_id": _uid(u), "name": body.name.strip(), "description": body.description.strip(), "images": [],
-         "rules": None, "active": False, "real": False, "timeframes": TFS, "created_at": iso(),
-         "check_interval_sec": 60, "wr_filter": True, "min_wr": 55.0, "hist_refresh_enabled": True, "hist_refresh_sec": 30000}
+    d = _own_doc(_uid(u), body.name, body.description)
     if not d["name"]:
         raise HTTPException(422, "Укажите название сигнала")
     await db.own_signals.insert_one(dict(d))
     await _sync_channel(_uid(u), d)
+    return _view(d)
+
+
+YT_SYS = """Ты — трейдер-аналитик бинарных опционов. Из расшифровки речи и субтитров YouTube-видео составь текстовое техническое задание торговой стратегии.
+Верни ТОЛЬКО JSON: {"name":"краткое название стратегии (до 60 символов)","strategy":"подробное ТЗ стратегии по-русски"}
+В strategy опиши словами: индикаторы с периодами и настройками, условия для покупки и продажи, таймфрейм, экспирацию, фильтры, запреты и управление сделками — всё, что говорил автор. Записывай только то, что есть в видео; ничего не выдумывай. Если описано несколько стратегий — выбери основную, остальные кратко перечисли в конце. Если торговой стратегии в видео нет — верни {"error":"краткое объяснение по-русски"}."""
+
+
+class YtLinkIn(BaseModel):
+    link: str = Field(min_length=11, max_length=300)
+
+
+def _vid_from_link(link: str) -> Optional[str]:
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})", link.strip())
+    if m:
+        return m.group(1)
+    return link.strip() if re.fullmatch(r"[A-Za-z0-9_-]{11}", link.strip()) else None
+
+
+def _vtt_text(raw: str) -> str:
+    lines = []
+    for ln in raw.splitlines():
+        if not ln or ln.startswith(("WEBVTT", "Kind:", "Language:", "NOTE", "STYLE")) or "-->" in ln or re.fullmatch(r"\d+", ln):
+            continue
+        t = re.sub(r"<[^>]+>", "", ln).strip()
+        if t and (not lines or t != lines[-1]):
+            lines.append(t)
+    return " ".join(lines)
+
+
+async def _yt_material(uid: str, vid: str) -> dict:
+    """Audio + auto-subtitles of a public video; user's YouTube cookies (extension/file) are applied when present."""
+    import tempfile
+    import yt_dlp
+    s = await get_settings(uid)
+    with tempfile.TemporaryDirectory() as tmp:
+        opts = {"format": "bestaudio[ext=m4a]/bestaudio/best", "outtmpl": os.path.join(tmp, "a.%(ext)s"),
+                "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20,
+                "writesubtitles": True, "writeautomaticsub": True, "subtitleslangs": ["ru", "ru-origin", "en", "en-origin"],
+                "subtitlesformat": "vtt/best"}
+        if s.get("yt_cookies"):
+            cf = os.path.join(tmp, "cookies.txt")
+            with open(cf, "w") as f:
+                f.write(s["yt_cookies"])
+            opts["cookiefile"] = cf
+        url = f"https://www.youtube.com/watch?v={vid}"
+
+        def _dl():
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                return info, ydl.prepare_filename(info)
+
+        try:
+            info, path = await asyncio.to_thread(_dl)
+        except Exception as e:
+            log.warning("own yt %s: download failed: %s", vid, e)
+            raise ValueError("YouTube не отдал видео серверу. Загрузите cookies YouTube в панели «YouTube-эфиры» «Автозагрузкой» или файлом — либо опишите стратегию текстом")
+        dur = int(info.get("duration") or 0)
+        if not dur:
+            raise ValueError("Это прямой эфир или видео без длительности — опишите стратегию текстом или пришлите ссылку на записанное видео")
+        if dur > 600:
+            raise ValueError(f"Видео длиннее 10 минут ({dur // 60} мин) — аудио слишком большое; опишите стратегию текстом или пришлите короткий фрагмент")
+        with open(path, "rb") as f:
+            audio = f.read()
+        subs = ""
+        for fn in sorted(os.listdir(tmp)):
+            if fn.endswith((".vtt", ".srt")):
+                with open(os.path.join(tmp, fn), encoding="utf-8", errors="ignore") as f:
+                    subs = _vtt_text(f.read())
+                break
+    return {"title": str(info.get("title") or "")[:200], "desc": str(info.get("description") or "")[:4000],
+            "subs": subs[:20000], "audio": audio}
+
+
+async def _yt_job(uid: str, sid: str, vid: str) -> None:
+    link = f"https://www.youtube.com/watch?v={vid}"
+    try:
+        mat = await _yt_material(uid, vid)
+        speech = ""
+        if len(mat["audio"]) > 1000:
+            from tg_media import transcribe_audio
+            speech = (await transcribe_audio(mat["audio"], lang=None))[:30000]
+        if not speech and not mat["subs"]:
+            raise ValueError("В видео нет ни речи, ни субтитров — ИИ не из чего написать стратегию")
+        parts = [f"Название видео: {mat['title']}", f"Описание видео: {mat['desc'] or '—'}"]
+        if mat["subs"]:
+            parts.append("Субтитры видео: " + mat["subs"])
+        if speech:
+            parts.append("Расшифровка речи: " + speech)
+        chat = LlmChat(api_key=llm_key(), session_id=f"own-yt-{uuid.uuid4()}", system_message=YT_SYS).with_model(*model_for("openai", "gpt-5.4"))
+        from llm_json import read_json
+        parsed = await read_json(chat, UserMessage(text="\n\n".join(parts)), timeout=120)
+        if not isinstance(parsed, dict) or not str(parsed.get("strategy") or "").strip():
+            raise ValueError(str(parsed.get("error") or "") or "ИИ не нашёл в видео торговой стратегии")
+        upd = {"name": (str(parsed.get("name") or "").strip() or f"Видео {vid}")[:60],
+               "description": str(parsed["strategy"])[:20000], "training_source": "youtube",
+               "yt": {"state": "done", "link": link, "title": mat["title"], "finished": iso()}}
+        log.info("own yt %s: strategy from %s", sid, mat["title"])
+    except Exception as e:
+        log.warning("own yt %s: %s", sid, e)
+        upd = {"yt": {"state": "error", "link": link, "error": str(e)[:300], "finished": iso()}}
+    await db.own_signals.update_one({"user_id": uid, "id": sid}, {"$set": upd})
+    d = await db.own_signals.find_one({"user_id": uid, "id": sid}, {"_id": 0})
+    if d:
+        await _sync_channel(uid, d)
+
+
+@router.post("/signals/youtube")
+async def from_youtube(body: YtLinkIn, u: dict = Depends(get_current_user)):
+    vid = _vid_from_link(body.link)
+    if not vid:
+        raise HTTPException(422, "Это не похоже на ссылку YouTube-видео")
+    d = _own_doc(_uid(u), f"Видео {vid}", "")
+    d["yt"] = {"state": "running", "link": f"https://www.youtube.com/watch?v={vid}", "started": iso()}
+    await db.own_signals.insert_one(dict(d))
+    await _sync_channel(_uid(u), d)
+    asyncio.create_task(_yt_job(_uid(u), d["id"], vid))
     return _view(d)
 
 
