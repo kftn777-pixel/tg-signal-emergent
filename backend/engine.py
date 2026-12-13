@@ -969,6 +969,7 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
     results = await asyncio.gather(run_virtual(ctx, p, s), run_real(ctx, p, s), return_exceptions=True)
     if p.get("gate_id") and not p.get("resolved"):
         return
+    await sync_virtual_to_broker(uid, sig_id, s)
     notes = [str(r) for r in results if r]
     await set_signal(sig_id, status="done", note="; ".join(notes))
     if s["notify_virtual"]:
@@ -1023,6 +1024,30 @@ def base_trade(ctx: dict, p: dict, kind: str, strategy: str, amount: float, mg_s
             "asset": p["po_asset"], "direction": p["direction"], "expiry": p["expiry_seconds"],
             "amount": amount, "mg_step": mg_step, "overlap": bool(p.get("overlap")),
             "status": "open", "result": None, "profit": None, "opened_at": iso(), "closed_at": None, "vol": ctx.get("vol")}
+
+
+async def sync_virtual_to_broker(uid: str, sig_id: str, s: dict) -> None:
+    """Broker result is the truth: virtual trades on the same signal must not disagree with a settled Pocket trade."""
+    real = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "pocket", "status": "closed",
+                                     "result": {"$in": ["win", "loss", "draw"]}}, {"_id": 0, "result": 1, "direction": 1, "account": 1},
+                                    sort=[("closed_at", -1)])
+    if not real:
+        return
+    rows = await db.trades.find({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "status": "closed",
+                                 "direction": real["direction"], "result": {"$ne": real["result"]}}, {"_id": 0}).to_list(20)
+    res = real["result"]
+    for v in rows:
+        profit = round(v["amount"] * (v.get("payout") or 80) / 100, 2) if res == "win" else (-v["amount"] if res == "loss" else 0.0)
+        fix = {"result": res, "profit": profit, "broker_synced": {"account": real.get("account"), "was": v.get("result"), "was_profit": v.get("profit")}}
+        if not v.get("shadow"):
+            upd = {"$inc": {"balance": round(profit - (v.get("profit") or 0), 2)}}
+            if not v.get("overlap") and v.get("mg_step") is not None:
+                upd["$set"] = {"mg_step": next_mg_step(v["mg_step"], res, s["mg_max_steps"])}
+            acc = await db.virtual_accounts.find_one_and_update({"user_id": uid, "strategy": v["strategy"]}, upd,
+                                                                projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+            if acc:
+                fix["balance_after"] = round(acc["balance"], 2)
+        await db.trades.update_one({"id": v["id"]}, {"$set": fix})
 
 
 async def overlap_amount(uid: str, p: dict, kind: str, strategy, balance: float):
