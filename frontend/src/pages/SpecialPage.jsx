@@ -130,7 +130,7 @@ function Copier({ p }) {
     tick();
     const t = setInterval(tick, 30000);
     return () => { stop = true; clearInterval(t); };
-  }, [auto, p.id, p.enabled]);
+  }, [auto, p.id, p.enabled, p.name]);
   const toggleAuto = () => {
     const v = !auto;
     setAuto(v);
