@@ -25,6 +25,8 @@ DEFAULT_SETTINGS = {
     "po_autoconnect": False,
     "auto_trade": False,
     "sequential": False,
+    "trade_windows_on": False,
+    "trade_windows": [],
     "strategy": "fixed",
     "fixed_amount": 1.0,
     "percent": 1.0,

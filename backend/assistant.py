@@ -83,7 +83,43 @@ async def interval_recommendations(uid: str) -> dict:
             "expiry_trades": expiry[1] if expiry else 0,
             "expiry_profit": round(expiry[0], 2) if expiry else None,
             "best_hours": [x[2] for x in hours[:3]],
-            "best_hours_profit": [round(x[0], 2) for x in hours[:3]]}
+            "best_hours_profit": [round(x[0], 2) for x in hours[:3]],
+            **await _best_windows(uid, since)}
+
+
+async def _best_windows(uid: str, since: str) -> dict:
+    """Up to 5 time windows (signal tz) with max profit: real Pocket Option history, demo if real is too small."""
+    tz = ZoneInfo((await get_settings(uid))["signal_tz"])
+    base = {"user_id": uid, "status": "closed", "opened_at": {"$gte": since}, "result": {"$in": ["win", "loss"]}}
+    fields = {"_id": 0, "opened_at": 1, "result": 1, "profit": 1}
+    rows = await db.trades.find({**base, "kind": "pocket"}, fields).to_list(30000)
+    source = "real"
+    if len(rows) < 30:
+        rows = await db.trades.find({**base, "kind": "virtual", "strategy": "fixed", "overlap": {"$ne": True}}, fields).to_list(30000)
+        source = "demo"
+    hours = defaultdict(lambda: {"n": 0, "w": 0, "pl": 0.0})
+    for r in rows:
+        h = hours[datetime.fromisoformat(r["opened_at"]).astimezone(tz).hour]
+        h["n"] += 1
+        h["w"] += r["result"] == "win"
+        h["pl"] += r.get("profit") or 0
+    good = [h for h in range(24) if hours[h]["n"] >= 3 and hours[h]["pl"] > 0]
+    runs = []
+    for h in good:
+        if runs and runs[-1][-1] == h - 1:
+            runs[-1].append(h)
+        else:
+            runs.append([h])
+    if len(runs) > 1 and runs[0][0] == 0 and runs[-1][-1] == 23:
+        runs[0] = runs.pop() + runs[0]
+    windows = []
+    for run in runs:
+        n = sum(hours[h]["n"] for h in run)
+        w = sum(hours[h]["w"] for h in run)
+        windows.append({"start": f"{run[0]:02d}:00", "end": f"{(run[-1] + 1) % 24:02d}:00", "trades": n,
+                        "wr": round(w / n * 100, 1), "profit": round(sum(hours[h]["pl"] for h in run), 2)})
+    windows = sorted(sorted(windows, key=lambda x: -x["profit"])[:5], key=lambda x: x["start"])
+    return {"best_windows": windows, "windows_source": source, "windows_sample": len(rows)}
 
 
 async def snapshot(uid: str) -> str:

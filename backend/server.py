@@ -63,8 +63,15 @@ admin = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 set_message_handler(engine.process_signal)
 
 
+class TradeWindow(BaseModel):
+    start: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
 class SettingsIn(BaseModel):
     strategy: Optional[str] = None
+    trade_windows_on: Optional[bool] = None
+    trade_windows: Optional[list[TradeWindow]] = Field(None, max_length=5)
     fixed_amount: Optional[float] = Field(None, ge=1)
     percent: Optional[float] = Field(None, gt=0, le=100)
     mg_base: Optional[float] = Field(None, ge=1)

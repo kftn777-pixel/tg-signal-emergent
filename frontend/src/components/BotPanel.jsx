@@ -11,11 +11,11 @@ import { LossBlockButton, LossBlockInfo } from "@/components/LossBlock";
 import { DailyReset } from "@/components/DailyReset";
 import AutoDisable from "@/components/AutoDisable";
 import { RecoveryButton } from "@/components/RecoveryButton";
+import TradeWindows, { cleanWindows } from "@/components/TradeWindows";
 
 const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_max_steps", "max_trades_per_day", "max_daily_loss", "default_expiry", "virtual_payout", "max_overlaps", "auto_disable_wr", "auto_disable_min", "report_hour", "manual_stop_losses", "max_loss_streak", "loss_block_hours", "advice_hour", "charts_every_h"];
 
 const expLabel = (s) => (Number(s) >= 60 ? `${Number(s) / 60} мин` : `${s} сек`);
-const hourLabel = (h) => `${String(h).padStart(2, "0")}:00`;
 
 function Num({ k, label, f, set, recommended }) {
   const isRec = recommended !== undefined && Number(f[k]) === Number(recommended) && f[k] !== "" && f[k] !== undefined;
@@ -153,17 +153,13 @@ export default function BotPanel({ status, settings, refresh }) {
     label: `ИИ советует экспирацию ${expLabel(rec.expiry_seconds)} — максимальная прибыль за 30 дней: ${rec.expiry_profit > 0 ? "+" : ""}${rec.expiry_profit}$ по ${rec.expiry_trades} сделкам`,
     apply: Number(f.default_expiry) === Number(rec.expiry_seconds) ? undefined : rec.expiry_seconds,
   } : null;
-  const hoursHint = rec?.best_hours?.length ? {
-    label: `ИИ советует торговать в часы: ${rec.best_hours.map(hourLabel).join(", ")} — лучшая прибыль по истории за 30 дней`,
-  } : null;
-  const bestHours = rec?.best_hours || [];
 
   const toggle = async (v) => {
     await call(() => api.post("/bot/auto-trade", { enabled: v }), v ? "Автоторговля включена" : "Автоторговля выключена");
     refresh();
   };
   const save = async () => {
-    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report, sequential: !!f.sequential };
+    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report, sequential: !!f.sequential, trade_windows_on: !!f.trade_windows_on, trade_windows: cleanWindows(f.trade_windows) };
     NUM_FIELDS.forEach((k) => { if (f[k] !== "" && f[k] !== undefined) body[k] = Number(f[k]); });
     if (!f.auto_disable_manual) { delete body.auto_disable_wr; delete body.auto_disable_min; }
     const r = await call(() => api.put("/settings", body), "Настройки сохранены");
@@ -198,6 +194,7 @@ export default function BotPanel({ status, settings, refresh }) {
           </div>
           <Switch data-testid="sequential-switch" checked={!!f.sequential} onCheckedChange={(v) => set("sequential", v)} className="scale-75 data-[state=checked]:bg-[#00B8D4]" />
         </div>
+        <TradeWindows f={f} set={set} rec={rec} />
         <Field label="Стратегия для Pocket Option">
           <Select value={f.strategy} onValueChange={(v) => set("strategy", v)}>
             <SelectTrigger data-testid="strategy-select" className="h-8 rounded-sm bg-zinc-950 border-zinc-800 text-sm"><SelectValue /></SelectTrigger>
@@ -239,16 +236,11 @@ export default function BotPanel({ status, settings, refresh }) {
         <div className="grid grid-cols-2 gap-2 items-end">
           <label className="col-span-2 flex items-center justify-between text-xs"><span>Утренний совет ИИ (что вчера сработало и что поменять)</span>
             <Switch data-testid="setting-morning_advice" checked={f.morning_advice ?? true} onCheckedChange={(v) => set("morning_advice", v)} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
-          <Num k="advice_hour" label="Час совета ИИ (0–23)" f={f} set={set} recommended={bestHours[0]} />
+          <Num k="advice_hour" label="Час совета ИИ (0–23)" f={f} set={set} />
           <Num k="charts_every_h" label="Графики в Telegram каждые N ч (0 — нет)" f={f} set={set} />
           <Button data-testid="charts-now-btn" onClick={() => call(() => api.post("/reports/charts-now"), "Графики отправлены в «Избранное»")} className="col-span-2 h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Графики в Telegram сейчас (панель + спецпроекты)</Button>
           <Num k="report_hour" label="Час отчёта (0–23)" f={f} set={set} />
           <Button data-testid="report-now-btn" onClick={() => call(() => api.post("/reports/send-now"), "Отчёт отправлен в «Избранное»")} className="h-8 rounded-sm border border-zinc-800 bg-transparent text-zinc-200 hover:bg-zinc-800 text-xs">Отчёт сейчас</Button>
-          {hoursHint && <AiHint testId="ai-hours-hint" rec={hoursHint} chips={bestHours.map((h) => ({
-            label: hourLabel(h),
-            active: Number(f.advice_hour) === h,
-            onClick: () => set("advice_hour", h),
-          }))} />}
         </div>
         <p className="text-[10px] text-zinc-500 -mt-1">Автовыключение: 0 — выключено. Канал перестаёт делать реальные ставки, вы получите уведомление.</p>
         <Button data-testid="save-settings-btn" onClick={save} className={btnPrimary}><Save size={13} className="mr-1" /> Сохранить</Button>

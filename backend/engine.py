@@ -1236,6 +1236,10 @@ async def run_real(ctx: dict, p: dict, s: dict):
         block = await schedule_block(uid, ctx["ch"], s)
         if block:
             return f"Pocket Option: {block}"
+    if s.get("trade_windows_on") and s.get("trade_windows") and not bypass(s, "schedule"):
+        from journal import in_trade_windows
+        if not in_trade_windows(s):
+            return "Pocket Option: вне интервалов торговли бота"
     user = await db.users.find_one({"user_id": uid}, {"_id": 0})
     if not access_info(user)["full_access"]:
         return "Pocket Option: нужна подписка"

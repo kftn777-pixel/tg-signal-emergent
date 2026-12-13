@@ -186,6 +186,11 @@ def _range_contains(local: datetime, item: dict) -> bool:
     return start <= current < end if start < end else current >= start or current < end
 
 
+def in_trade_windows(s: dict) -> bool:
+    local = datetime.now(ZoneInfo(s["signal_tz"]))
+    return any(_range_contains(local, w) for w in s.get("trade_windows") or [])
+
+
 async def schedule_block(uid: str, ch: dict, s: dict):
     mode = ch.get("schedule") or "always"
     if mode == "always":
