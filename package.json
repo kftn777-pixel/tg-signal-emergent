@@ -1,0 +1,7 @@
+{
+  "name": "project",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build-web.js"
+  }
+}
