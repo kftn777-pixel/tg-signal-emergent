@@ -1,10 +1,64 @@
 import { useCallback, useEffect, useState } from "react";
-import { Search, Undo2 } from "lucide-react";
+import { Search, Undo2, Square } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { api, call } from "@/lib/api";
-import { btnGhost } from "@/components/kit";
+import { btnGhost, inputCls } from "@/components/kit";
+
+const num = (v) => Number(v || 0).toLocaleString("ru-RU");
+const dur = (s) => (s >= 86400 ? `${Math.round(s / 3600)} ч` : s >= 3600 ? `${(s / 3600).toFixed(1)} ч` : s >= 60 ? `${Math.round(s / 60)} мин` : `${s} сек`);
+const PRESETS = [100, 1000, 10000, 100000, 1000000, 10000000];
+const STOP_RU = { plateau: "остановлено автоматически: прибыль перестала расти (достигнут максимум)", user: "остановлено вручную", limit: "выполнены все итерации" };
+
+function CorrConfig({ c, sid, onSaved }) {
+  const [iters, setIters] = useState(String(c.iters || 100));
+  const [auto, setAuto] = useState(!!c.auto_iters);
+  const [step, setStep] = useState(String(c.step_pct || 0));
+  useEffect(() => { setIters(String(c.iters || 100)); setAuto(!!c.auto_iters); setStep(String(c.step_pct || 0)); }, [c.iters, c.auto_iters, c.step_pct]);
+  const save = async (patch) => {
+    const body = { iters: Math.min(c.max_iters || 10000000, Math.max(1, parseInt(iters, 10) || 100)), auto_iters: auto, step_pct: Math.min(50, Math.max(0, parseFloat(step) || 0)), ...patch };
+    if (await call(() => api.put(`/own/signals/${sid}/correction/config`, body), "Настройки коррекции сохранены")) onSaved();
+  };
+  const autoStep = !parseFloat(step);
+  const dis = !!c.running;
+  return (
+    <div data-testid="own-corr-config" className="grid sm:grid-cols-2 gap-2 border border-zinc-800 p-2 text-xs">
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center justify-between gap-2">
+          <span>До максимума прибыли (авто)</span>
+          <Switch data-testid="own-corr-auto-iters" disabled={dis} checked={auto} onCheckedChange={(v) => { setAuto(v); save({ auto_iters: v }); }} />
+        </label>
+        <span className="text-[10px] text-zinc-500">{auto ? "Поиск идёт, пока прибыль растёт, и сам останавливается, когда улучшений нет долго (не больше 10 000 000 итераций)." : "Ровно столько итераций, сколько указано."}</span>
+        {!auto && (
+          <>
+            <div className="flex items-center gap-1.5">
+              <span className="text-zinc-400 whitespace-nowrap">Итераций</span>
+              <Input data-testid="own-corr-iters" disabled={dis} type="number" min={1} max={10000000} value={iters} onChange={(e) => setIters(e.target.value)} onBlur={() => save()} className={`${inputCls} h-7 text-[11px]`} />
+            </div>
+            <div className="flex flex-wrap gap-1">{PRESETS.map((p) => (
+              <button key={p} data-testid={`own-corr-preset-${p}`} disabled={dis} onClick={() => { setIters(String(p)); save({ iters: p }); }}
+                className={`px-1.5 py-0.5 text-[10px] border transition-colors ${Number(iters) === p ? "border-[#00E676] text-[#00E676]" : "border-zinc-800 text-zinc-400 hover:text-white"}`}>{num(p)}</button>))}
+            </div>
+          </>)}
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center justify-between gap-2">
+          <span>Автоматический шаг</span>
+          <Switch data-testid="own-corr-auto-step" disabled={dis} checked={autoStep} onCheckedChange={(v) => { const s = v ? "0" : "10"; setStep(s); save({ step_pct: Number(s) }); }} />
+        </label>
+        <span className="text-[10px] text-zinc-500">{autoStep ? "Шаг сам расширяется после удачных попыток и сужается для тонкой настройки, когда улучшений нет." : "На сколько менять параметр за одну попытку — в % от его допустимого диапазона."}</span>
+        {!autoStep && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-zinc-400 whitespace-nowrap">Шаг, %</span>
+            <Input data-testid="own-corr-step" disabled={dis} type="number" min={1} max={50} step={0.5} value={step} onChange={(e) => setStep(e.target.value)} onBlur={() => save()} className={`${inputCls} h-7 text-[11px]`} />
+          </div>)}
+        {c.step_now != null && <span className="text-[10px] text-zinc-400">Текущий шаг: {c.step_now}%</span>}
+      </div>
+    </div>
+  );
+}
 
 const wrCls = (v) => (v == null ? "text-zinc-500" : v >= 55 ? "text-[#00E676]" : v >= 48 ? "text-[#F5A623]" : "text-[#FF3B30]");
 const pl = (v) => <span className={v >= 0 ? "text-[#00E676]" : "text-[#FF3B30]"}>{v >= 0 ? "+" : ""}{v}</span>;
@@ -44,21 +98,29 @@ function Losses({ a }) {
   );
 }
 
-function Correction({ c, onToggle, onRollback }) {
-  const pct = c.total ? Math.round((c.iter / c.total) * 100) : 0;
+function Correction({ c, sid, onToggle, onRollback, onStop, onSaved }) {
+  const pct = c.total ? Math.min(100, (c.iter / c.total) * 100) : 0;
   return (
     <div data-testid="own-corr" className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
       <label className="flex items-center justify-between gap-3 text-xs">
         <span>Коррекция правил
-          <span className="block text-[10px] text-zinc-500">100 итераций: ИИ меняет пороги, экспирацию и часы торговли и ищет максимум прибыли на первых 70% истории. Новые правила применяются, только если они лучше и на последних 30% свечей, которых он не видел. После ночной проверки на истории коррекция повторяется сама.</span>
+          <span className="block text-[10px] text-zinc-500">{c.auto_iters ? "До максимума прибыли" : `${num(c.iters || 100)} итераций`}: ИИ меняет пороги, экспирацию и часы торговли и ищет максимум прибыли на первых 70% истории. Новые правила применяются, только если они лучше и на последних 30% свечей, которых он не видел. После ночной проверки на истории коррекция повторяется сама.</span>
         </span>
         <Switch data-testid="own-corr-switch" checked={!!c.on} onCheckedChange={onToggle} />
       </label>
+      <CorrConfig c={c} sid={sid} onSaved={onSaved} />
       {c.running && (
-        <div data-testid="own-corr-progress" className="text-[11px] font-mono">
-          Итерация {c.iter}/{c.total}
-          <div className="h-1.5 bg-zinc-800 mt-1"><div className="h-full bg-violet-500 transition-[width]" style={{ width: `${pct}%` }} /></div>
+        <div data-testid="own-corr-progress" className="text-[11px] font-mono flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span>Итерация {num(c.iter)}{c.auto_iters ? " · до максимума" : `/${num(c.total)}`}
+              {c.ms_per_iter ? ` · ${c.ms_per_iter} мс/итер.` : ""}{!c.auto_iters && c.eta_sec ? ` · осталось ~${dur(c.eta_sec)}` : ""}
+              {c.auto_iters && c.last_gain != null ? ` · последнее улучшение на ${num(c.last_gain)}` : ""}</span>
+            <Button data-testid="own-corr-stop" onClick={onStop} className={`${btnGhost} h-6 text-[10px]`}><Square className="w-3 h-3 mr-1" />Остановить и взять лучшее</Button>
+          </div>
+          {!c.auto_iters && <div className="h-1.5 bg-zinc-800"><div className="h-full bg-[#00E676] transition-[width]" style={{ width: `${pct}%` }} /></div>}
+          {c.auto_iters && <div className="h-1.5 bg-zinc-800 overflow-hidden"><div className="h-full w-1/3 bg-[#00E676] animate-pulse" /></div>}
         </div>)}
+      {!c.running && c.stopped_by && <div data-testid="own-corr-stopped" className="text-[11px] text-zinc-400">{STOP_RU[c.stopped_by]} · выполнено {num(c.done_iters)} итераций</div>}
       {c.error && <div data-testid="own-corr-error" className="text-[11px] text-[#FF3B30]">{c.error}</div>}
       {c.log?.length > 0 && (
         <div className="h-28" data-testid="own-corr-chart">
@@ -68,7 +130,7 @@ function Correction({ c, onToggle, onRollback }) {
               <YAxis tick={{ fontSize: 9, fill: "#71717a" }} width={30} />
               <Tooltip contentStyle={{ background: "#09090b", border: "1px solid #27272a", fontSize: 10 }} formatter={(v, n) => [v, n === "best" ? "лучшая оценка" : "попытка"]} labelFormatter={(i) => `итерация ${i}`} />
               <Line dataKey="fit" stroke="#52525b" dot={false} strokeWidth={1} isAnimationActive={false} />
-              <Line dataKey="best" stroke="#a855f7" dot={false} strokeWidth={2} isAnimationActive={false} />
+              <Line dataKey="best" stroke="#00E676" dot={false} strokeWidth={2} isAnimationActive={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>)}
@@ -97,13 +159,14 @@ export default function OwnCorrection({ d, reload }) {
   }, [c?.running, loadC]);
   useEffect(() => { if (c && !c.running && c.finished) reload?.(); }, [c?.finished]); // eslint-disable-line react-hooks/exhaustive-deps
   const analyze = async () => { setBusy(true); const r = await call(() => api.get(`/own/signals/${d.id}/losses`)); setBusy(false); if (r) setA(r); };
-  const toggle = async (on) => { if (await call(() => api.post(`/own/signals/${d.id}/correction`, { on }), on ? "Коррекция запущена: 100 итераций" : "Коррекция выключена")) loadC(); };
+  const toggle = async (on) => { if (await call(() => api.post(`/own/signals/${d.id}/correction`, { on }), on ? "Коррекция запущена" : "Коррекция выключена")) loadC(); };
+  const stop = async () => { if (await call(() => api.post(`/own/signals/${d.id}/correction/stop`), "Останавливаю — лучший вариант будет проверен и применён, если он лучше")) loadC(); };
   const rollback = async () => { if (await call(() => api.post(`/own/signals/${d.id}/correction/rollback`), "Правила возвращены")) { loadC(); reload?.(); } };
   return (
     <div className="flex flex-col gap-2">
       <Button data-testid="own-losses-btn" disabled={busy} onClick={analyze} className={btnGhost}><Search className="w-3.5 h-3.5 mr-1" />{busy ? "Разбираю…" : "Разобрать проигрышные сделки"}</Button>
       {a && <Losses a={a} />}
-      {c && <Correction c={c} onToggle={toggle} onRollback={rollback} />}
+      {c && <Correction c={c} sid={d.id} onToggle={toggle} onRollback={rollback} onStop={stop} onSaved={loadC} />}
     </div>
   );
 }

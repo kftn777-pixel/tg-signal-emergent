@@ -190,14 +190,14 @@ SPACE = {"stoch_double": {"level": (65, 92, 1), "lookback": (12, 60, 1), "min_di
          "ema_cross": {"within": (1, 5, 1)}, "body": {"v": (0.1, 0.9, 0.05)}, "wick": {"v": (0.1, 0.9, 0.05)}}
 
 
-def _step(lo, hi, st, cur, rnd):
-    span = (hi - lo) * rnd.choice([0.05, 0.1, 0.25])
+def _step(lo, hi, st, cur, rnd, scale=None):
+    span = (hi - lo) * (scale * rnd.uniform(0.3, 1.0) if scale else rnd.choice([0.05, 0.1, 0.25]))
     v = min(hi, max(lo, float(cur) + rnd.uniform(-span, span)))
     v = round(round(v / st) * st, 4)
     return int(v) if isinstance(st, int) else v
 
 
-def mutate(rules: dict, rnd: random.Random, hours_bad: list) -> tuple:
+def mutate(rules: dict, rnd: random.Random, hours_bad: list, scale: float = None) -> tuple:
     r = copy.deepcopy(rules)
     conds = r.get("conditions") or []
     what = []
@@ -209,7 +209,7 @@ def mutate(rules: dict, rnd: random.Random, hours_bad: list) -> tuple:
             if sp:
                 p = rnd.choice(list(sp))
                 lo, hi, st = sp[p]
-                k[p] = _step(lo, hi, st, k.get(p, (lo + hi) / 2), rnd)
+                k[p] = _step(lo, hi, st, k.get(p, (lo + hi) / 2), rnd, scale)
                 what.append(f"{k['t']}.{p}={k[p]}")
         elif 0.67 <= x < 0.75 and len(conds) < 7:
             have = {k.get("t") for k in conds}
@@ -229,7 +229,7 @@ def mutate(rules: dict, rnd: random.Random, hours_bad: list) -> tuple:
                 r["expiry_mode"] = "stoch_halfwave" if r.get("expiry_mode") != "stoch_halfwave" else "fixed"
                 what.append(f"экспирация={r['expiry_mode']}")
             elif r.get("expiry_mode") == "stoch_halfwave":
-                r["expiry_mult"] = _step(0.4, 1.6, 0.05, r.get("expiry_mult", 1), rnd)
+                r["expiry_mult"] = _step(0.4, 1.6, 0.05, r.get("expiry_mult", 1), rnd, scale)
                 what.append(f"множитель экспирации={r['expiry_mult']}")
             else:
                 r["expiry_candles"] = rnd.randint(1, 6)
@@ -243,10 +243,20 @@ def mutate(rules: dict, rnd: random.Random, hours_bad: list) -> tuple:
     return r, what
 
 
+SCALE_MIN, SCALE_MAX = 0.01, 0.5
+
+
 def optimize_chunk(raw: list, state: dict, iters: int) -> dict:
-    """Hill-climbing on train profit; state carries best rules / rng / log between chunks."""
+    """Hill-climbing on train profit; state carries best rules / rng / step between chunks.
+    Auto step (state["step_pct"] == 0) follows the 1/5 success rule: widen after a win, narrow after a run of misses."""
     series = build(raw, state["best"])
     rnd = random.Random(state["seed"] + state["iter"])
+    auto = not state.get("step_pct")
+    if not auto:
+        state["scale"] = float(state["step_pct"]) / 100
+    state.setdefault("scale", 0.25)
+    state.setdefault("miss", 0)
+    state["log"] = []
     if state.get("hours_bad") is None:
         ts = trades(series, state["best"])
         hrs = {}
@@ -255,16 +265,28 @@ def optimize_chunk(raw: list, state: dict, iters: int) -> dict:
                 h = int(t["time"]) // 3600 % 24
                 hrs.setdefault(h, []).append(t["win"])
         state["hours_bad"] = [h for h, v in hrs.items() if len(v) >= 2 and sum(v) / len(v) < 0.5]
-    for _ in range(iters):
-        t0 = time.time()
-        cand, what = mutate(state["best"], rnd, state["hours_bad"])
+    t_chunk = time.time()
+    for n in range(iters):
+        cand, what = mutate(state["best"], rnd, state["hours_bad"], state["scale"])
         sc = score(trades(series, cand))
         state["iter"] += 1
         ok = sc["fit"] > state["best_score"]["fit"]
         if ok:
-            state["best"], state["best_score"] = cand, sc
-        state["log"].append({"i": state["iter"], "fit": round(sc["fit"], 2), "profit": sc["profit"], "n": sc["n"], "wr": sc["wr"],
-                             "best": round(state["best_score"]["fit"], 2), "ok": ok, "what": ", ".join(what)[:120], "ms": int((time.time() - t0) * 1000)})
+            state["best"], state["best_score"], state["last_gain"] = cand, sc, state["iter"]
+            state["miss"] = 0
+            if auto:
+                state["scale"] = min(SCALE_MAX, state["scale"] * 1.5)
+        else:
+            state["miss"] += 1
+            if auto and state["miss"] % 20 == 0:
+                state["scale"] = max(SCALE_MIN, state["scale"] * 0.7)
+                if state["scale"] == SCALE_MIN and state["miss"] % 200 == 0:
+                    state["scale"] = 0.25
+        if ok or n == iters - 1:
+            state["log"].append({"i": state["iter"], "fit": round(sc["fit"], 2), "profit": sc["profit"], "n": sc["n"], "wr": sc["wr"],
+                                 "best": round(state["best_score"]["fit"], 2), "ok": ok, "what": ", ".join(what)[:120],
+                                 "step": round(state["scale"] * 100, 1)})
+    state["ms"] = (time.time() - t_chunk) * 1000 / max(1, iters)
     return state
 
 
