@@ -340,7 +340,7 @@ async def add_video(sid: str, body: YtLinkIn, u: dict = Depends(get_current_user
     videos = d.get("videos") or []
     if len(videos) >= MAX_VIDEOS:
         raise HTTPException(400, f"Не больше {MAX_VIDEOS} обучающих видео на сигнал")
-    if any(v["vid"] == vid for v in videos):
+    if any(v.get("vid") == vid for v in videos):
         raise HTTPException(400, "Это видео уже добавлено")
     item = {"id": str(uuid.uuid4())[:8], "vid": vid, "link": f"https://www.youtube.com/watch?v={vid}", "state": "running", "started": iso()}
     await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$push": {"videos": item}})
