@@ -413,6 +413,10 @@ class OwnChIn(BaseModel):
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
     sequential: Optional[bool] = None
+    mg_own: Optional[bool] = None
+    mg_pct: Optional[float] = Field(None, ge=0.1, le=100)
+    mg_mult: Optional[float] = Field(None, ge=1, le=10)
+    mg_steps: Optional[int] = Field(None, ge=0, le=15)
 
 
 @router.get("/channels")

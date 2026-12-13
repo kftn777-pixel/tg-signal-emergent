@@ -143,6 +143,10 @@ class ChannelItem(BaseModel):
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
     snap_guard: Optional[bool] = None
     snap_threshold: Optional[int] = Field(None, ge=30, le=95)
+    mg_own: Optional[bool] = None
+    mg_pct: Optional[float] = Field(None, ge=0.1, le=100)
+    mg_mult: Optional[float] = Field(None, ge=1, le=10)
+    mg_steps: Optional[int] = Field(None, ge=0, le=15)
 
 
 class ChannelsIn(BaseModel):

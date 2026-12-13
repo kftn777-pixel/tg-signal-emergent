@@ -12,6 +12,7 @@ import { ScheduleButton } from "@/components/ScheduleButton";
 import { DialectDialog } from "@/components/DialectDialog";
 import { PhrasesDialog } from "@/components/YtPhrases";
 import { FocusButton } from "@/components/FocusButton";
+import { ChannelMartingale } from "@/components/ChannelMartingale";
 
 export const LANGS = [["auto", "язык: авто"], ["ru-RU", "Русский"], ["en-US", "English"], ["uk-UA", "Українська"], ["es-ES", "Español"], ["pt-BR", "Português"], ["hi-IN", "हिन्दी"]];
 export const autoLang = (c) => (c?.lang && c.lang !== "auto" ? c.lang : c?.lang_auto || "ru-RU");
@@ -89,6 +90,7 @@ function Row({ c, save, list, tgChannels, settings }) {
           </select>
         )}
         <ScheduleButton c={c} onSave={upd} />
+        <ChannelMartingale c={c} onSave={(p) => upd(p)} />
         <DialectDialog c={c} onToggleLearn={(v) => upd({ learn: v })} />
         {c.video && <PhrasesDialog c={c} />}
         <span className="ml-auto">сообщ.: {c.messages || 0}</span>
@@ -136,7 +138,8 @@ export default function YouTubePanel({ tgChannels = [], settings, refresh }) {
   }, []);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
   const strip = (c) => ({ id: c.id, title: c.title, url: c.url, real: c.real !== false, mult: c.mult ?? 1, chat_all: !!c.chat_all, preset: c.preset || null,
-    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", sequential: !!c.sequential, learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], days: c.days || [], time_ranges: c.time_ranges || [], candle_sync: c.candle_sync ?? null });
+    preset_enabled: !!c.preset_enabled, merge_with: c.merge_with ?? null, voice: !!c.voice, video: !!c.video, priority: c.priority || "", sequential: !!c.sequential, learn: c.learn !== false, lang: c.lang || "auto", schedule: c.schedule || "always", hours: c.hours || [], days: c.days || [], time_ranges: c.time_ranges || [], candle_sync: c.candle_sync ?? null,
+    mg_own: !!c.mg_own, mg_pct: c.mg_pct ?? null, mg_mult: c.mg_mult ?? null, mg_steps: c.mg_steps ?? null });
   const save = async (next) => { await call(() => api.put("/youtube/channels", { channels: next.map(strip) })); load(); };
   const add = async () => {
     const r = await call(() => api.post("/youtube/channels/add", { link }), "YouTube-канал добавлен");

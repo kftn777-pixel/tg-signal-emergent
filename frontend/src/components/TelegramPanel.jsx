@@ -13,6 +13,7 @@ import PrioritySelect from "@/components/PrioritySelect";
 import { ScheduleButton } from "@/components/ScheduleButton";
 import { ChannelAI } from "@/components/ChannelAI";
 import { ExpiryOverride } from "@/components/ExpiryOverride";
+import { ChannelMartingale } from "@/components/ChannelMartingale";
 import { SnapButton } from "@/components/SnapButton";
 import { MultInput } from "@/components/MultInput";
 import { OwnChannelsList } from "@/components/OwnChannelsList";
@@ -338,6 +339,7 @@ function ChannelManager({ selected, settings, refresh }) {
             <SnapButton c={c} />
             <FocusButton id={c.id} title={c.title} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
+            <ChannelMartingale c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
             <DiagnoseButton c={c} />
             <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">

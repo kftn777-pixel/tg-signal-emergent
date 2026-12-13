@@ -1274,8 +1274,12 @@ async def run_real(ctx: dict, p: dict, s: dict):
             thr = int(ch.get("snap_threshold") or 70)
             if g["p_loss"] > thr:
                 return f"Снимок графика: вероятность проигрыша {g['p_loss']}% > {thr}% — реальная сделка не открыта ({g['why']})"
-    step = acc.get("mg_step", 0) if acc else s.get("real_mg_step", 0)
-    if p.get("overlap"):
+    chmg = bool(ch and ch.get("mg_own")) and not p.get("overlap")
+    mg_key = f"{acc['id'] if acc else 'main'}:{ctx['channel_id']}"
+    step = int((s.get("ch_mg_steps") or {}).get(mg_key, 0)) if chmg else acc.get("mg_step", 0) if acc else s.get("real_mg_step", 0)
+    if chmg:
+        amount = round(min(max(1.0, balance * float(ch.get("mg_pct") or 1) / 100 * float(ch.get("mg_mult") or 2) ** step) * ctx["mult"], balance), 2)
+    elif p.get("overlap"):
         amount = await overlap_amount(uid, p, "pocket", None, balance)
         if not amount and p.get("candle_entry"):
             amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"] * p["overlap"]["multiplier"] ** p["overlap"]["depth"], balance), 2)
@@ -1285,7 +1289,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
         amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"], balance), 2)
     if amount < 1:
         return "Pocket Option: недостаточно средств"
-    t = {**base_trade(ctx, p, "pocket", s["strategy"], amount, step if s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
+    t = {**base_trade(ctx, p, "pocket", "percent_martingale" if chmg else s["strategy"], amount, step if chmg or s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
          "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
     await db.trades.insert_one(dict(t))
     await fire_wait(p)
@@ -1344,7 +1348,11 @@ async def run_real(ctx: dict, p: dict, s: dict):
         await check_streak(uid, ctx["ch"], s)
     if s["notify_pocket"]:
         await notify_pocket(uid, {**t, "result": res, "profit": profit}, balance + profit)
-    if s["strategy"].endswith("_martingale") or s["strategy"] == "martingale":
+    if chmg:
+        steps = dict((await get_settings(uid)).get("ch_mg_steps") or {})
+        steps[mg_key] = next_mg_step(step, res, int(ch.get("mg_steps") or 3))
+        await update_settings(uid, {"ch_mg_steps": steps})
+    elif s["strategy"].endswith("_martingale") or s["strategy"] == "martingale":
         nxt = next_mg_step(step, res, s["mg_max_steps"]) if not p.get("overlap") else 0 if res == "win" else None
         if nxt is not None:
             await (poaccounts.set_step(uid, acc["id"], nxt) if acc else update_settings(uid, {"real_mg_step": nxt}))
