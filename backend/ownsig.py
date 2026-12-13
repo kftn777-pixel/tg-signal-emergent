@@ -148,7 +148,8 @@ def _view(d: dict) -> dict:
     h = d.get("history") or {}
     if h.get("running") and (d["user_id"], d["id"]) not in _hist_busy:
         d = {**d, "history": {**h, "running": False, "error": h.get("error") or "проверка прервана (перезапуск сервера) — запустите ещё раз"}}
-    return {**d, "rules_text": [cr.describe(k) for k in r.get("conditions", [])]}
+    vids = [{k: x for k, x in v.items() if k not in ("frames", "speech")} for v in d.get("videos") or []]
+    return {**d, "videos": vids, "rules_text": [cr.describe(k) for k in r.get("conditions", [])]}
 
 
 @router.get("/signals")
@@ -347,6 +348,117 @@ async def add_video(sid: str, body: YtLinkIn, u: dict = Depends(get_current_user
     return _view({**d, "videos": videos + [item]})
 
 
+MAX_VIDEO_BYTES = 500 * 1024 * 1024
+VIDEO_FRAMES = 8
+AUDIO_CAP_SEC = 780
+
+
+async def _ffmpeg(args: list, timeout: int) -> bytes:
+    proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", "-loglevel", "error", *args,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise ValueError("Обработка видео заняла слишком много времени")
+    return out if proc.returncode == 0 else b""
+
+
+async def _duration(path: str) -> float:
+    proc = await asyncio.create_subprocess_exec("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    try:
+        return float(out.decode().strip())
+    except ValueError:
+        raise ValueError("Не удалось прочитать видеофайл — проверьте формат (mp4, mov, webm, mkv, avi)")
+
+
+async def _file_material(path: str) -> dict:
+    """Speech transcript + evenly spaced frames from an uploaded video file."""
+    from tg_media import normalized_image, transcribe_audio
+    dur = await _duration(path)
+    wav = await _ffmpeg(["-i", path, "-t", str(AUDIO_CAP_SEC), "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "-f", "wav", "pipe:1"], 300)
+    speech = ""
+    if len(wav) > 32000:
+        speech = (await transcribe_audio(wav, lang=None))[:30000]
+    frames = []
+    for i in range(VIDEO_FRAMES):
+        jpg = await _ffmpeg(["-ss", f"{dur * (i + 0.5) / VIDEO_FRAMES:.2f}", "-i", path, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2",
+                             "-f", "image2", "-vcodec", "mjpeg", "-q:v", "5", "pipe:1"], 60)
+        if jpg:
+            frames.append(await asyncio.to_thread(normalized_image, jpg))
+    if not speech and not frames:
+        raise ValueError("В видео нет ни речи, ни читаемых кадров — ИИ не из чего взять информацию")
+    return {"speech": speech, "frames": frames, "duration": round(dur)}
+
+
+async def _file_video_job(uid: str, sid: str, item_id: str, path: Optional[str]) -> None:
+    try:
+        d = await _mine(uid, sid)
+        v = next((x for x in d.get("videos") or [] if x["id"] == item_id), None)
+        if not v:
+            return
+        if path:
+            mat = await _file_material(path)
+            await db.own_signals.update_one({"user_id": uid, "id": sid, "videos.id": item_id}, {"$set": {
+                "videos.$.speech": mat["speech"], "videos.$.frames": mat["frames"], "videos.$.duration": mat["duration"]}})
+        elif v.get("speech") or v.get("frames"):
+            mat = {"speech": v.get("speech") or "", "frames": v.get("frames") or [], "duration": v.get("duration")}
+        else:
+            raise ValueError("Файл видео не сохранился — удалите его и загрузите заново")
+        parts = [f"Текущее ТЗ стратегии «{d['name']}»: {d.get('description') or '—'}", f"Файл видео: {v['title']}"]
+        parts.append("Расшифровка речи: " + mat["speech"] if mat["speech"] else "Речи в видео нет — опирайся на кадры.")
+        if mat["frames"]:
+            parts.append(f"Приложено {len(mat['frames'])} кадров, равномерно взятых из видео: рассмотри графики, индикаторы, их настройки и отметки входов.")
+        chat = LlmChat(api_key=llm_key(), session_id=f"own-vfile-{uuid.uuid4()}", system_message=VID_SYS).with_model(*model_for("openai", "gpt-5.4"))
+        from llm_json import read_json
+        parsed = await read_json(chat, UserMessage(text="\n\n".join(parts), file_contents=[ImageContent(image_base64=f) for f in mat["frames"]] or None), timeout=180)
+        if not isinstance(parsed, dict) or not str(parsed.get("summary") or "").strip():
+            raise ValueError(str((parsed or {}).get("error") or "") or "ИИ не нашёл в видео торговой информации")
+        upd = {"videos.$.state": "done", "videos.$.summary": str(parsed["summary"])[:8000], "videos.$.finished": iso()}
+    except Exception as e:
+        log.warning("own video file %s/%s: %s", sid, item_id, e)
+        upd = {"videos.$.state": "error", "videos.$.error": str(e)[:300], "videos.$.finished": iso()}
+    finally:
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    await db.own_signals.update_one({"user_id": uid, "id": sid, "videos.id": item_id}, {"$set": upd})
+
+
+@router.post("/signals/{sid}/videos/file")
+async def add_video_file(sid: str, file: UploadFile = File(...), u: dict = Depends(get_current_user)):
+    d = await _mine(_uid(u), sid)
+    videos = d.get("videos") or []
+    if len(videos) >= MAX_VIDEOS:
+        raise HTTPException(400, f"Не больше {MAX_VIDEOS} обучающих видео на сигнал")
+    if not (file.content_type or "").startswith("video/") and not re.search(r"\.(mp4|mov|m4v|webm|mkv|avi|3gp)$", file.filename or "", re.I):
+        raise HTTPException(422, "Это не видеофайл — подойдут mp4, mov, webm, mkv, avi")
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=os.path.splitext(file.filename or "")[1] or ".mp4")
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_VIDEO_BYTES:
+                    raise HTTPException(413, "Видео больше 500 МБ — сожмите его или обрежьте")
+                f.write(chunk)
+    except BaseException:
+        os.remove(path)
+        raise
+    if not size:
+        os.remove(path)
+        raise HTTPException(422, "Файл пустой")
+    item = {"id": str(uuid.uuid4())[:8], "kind": "file", "title": (file.filename or "Видео")[:120], "size": size, "state": "running", "started": iso()}
+    await db.own_signals.update_one({"user_id": _uid(u), "id": sid}, {"$push": {"videos": item}})
+    asyncio.create_task(_file_video_job(_uid(u), sid, item["id"], path))
+    return _view({**d, "videos": videos + [item]})
+
+
 @router.post("/signals/{sid}/videos/{iid}/retry")
 async def retry_video(sid: str, iid: str, u: dict = Depends(get_current_user)):
     d = await _mine(_uid(u), sid)
@@ -355,7 +467,10 @@ async def retry_video(sid: str, iid: str, u: dict = Depends(get_current_user)):
         raise HTTPException(404, "Видео не найдено")
     await db.own_signals.update_one({"user_id": _uid(u), "id": sid, "videos.id": iid},
                                     {"$set": {"videos.$.state": "running", "videos.$.error": None, "videos.$.started": iso()}})
-    asyncio.create_task(_video_job(_uid(u), sid, iid, v["vid"]))
+    if v.get("kind") == "file":
+        asyncio.create_task(_file_video_job(_uid(u), sid, iid, None))
+    else:
+        asyncio.create_task(_video_job(_uid(u), sid, iid, v["vid"]))
     return {"ok": True}
 
 
