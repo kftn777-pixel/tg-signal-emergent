@@ -36,24 +36,38 @@ def candle_sync(ch) -> bool:
     return bool(v) if v is not None else (ch or {}).get("parse_mode") == "session"
 
 
+async def real_feed(uid: str, force: bool = False):
+    """Separate REAL connection used only for quotes/candles (never places bets); retries at most every 10 min unless forced."""
+    pm = _real.get(uid)
+    if pm and pm.connected:
+        return pm
+    s = await get_settings(uid)
+    if not s.get("po_ssid_real") or (not force and pm and pm.error and time.time() - getattr(pm, "err_at", 0) < 600):
+        return None
+    pm = _real.setdefault(uid, PocketManager())
+    pm.uid = uid
+    try:
+        await pm.connect(s["po_ssid_real"], "real")
+        return pm
+    except Exception:
+        pm.err_at = time.time()
+        return None
+
+
+def real_feed_view(uid: str) -> dict:
+    pm = _real.get(uid)
+    return {"connected": bool(pm and pm.connected), "connecting": bool(pm and pm.connecting), "error": pm.error if pm else None}
+
+
 async def candle_po(uid: str):
     """Свечи берём с REAL-счёта Pocket Option; если он недоступен — с подключённого счёта (помечаем источник)."""
     from hub import po_for
     main = po_for(uid)
     if main.connected and main.account == "real":
         return main, "real"
-    pm = _real.get(uid)
-    if pm and pm.connected:
+    pm = await real_feed(uid)
+    if pm:
         return pm, "real"
-    s = await get_settings(uid)
-    if s.get("po_ssid_real") and not (pm and pm.error and time.time() - getattr(pm, "err_at", 0) < 600):
-        pm = _real.setdefault(uid, PocketManager())
-        pm.uid = uid
-        try:
-            await pm.connect(s["po_ssid_real"], "real")
-            return pm, "real"
-        except Exception:
-            pm.err_at = time.time()
     if main.connected:
         return main, main.account or "demo"
     raise RuntimeError("Pocket Option не подключён — свечи взять неоткуда (нужен SSID REAL или любой подключённый счёт)")

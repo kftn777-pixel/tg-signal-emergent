@@ -105,6 +105,7 @@ class SettingsIn(BaseModel):
     virtual_payout: Optional[int] = Field(None, ge=1, le=100)
     po_ssid_demo: Optional[str] = None
     po_ssid_real: Optional[str] = None
+    po_dual: Optional[bool] = None
 
 
 class TgKeysIn(BaseModel):
@@ -228,7 +229,8 @@ async def status(u: dict = Depends(get_current_user)):
         "telegram": {"authorized": tg.authorized, **tg.pending_info(), "session_error": None if tg.authorized else (tg.error or s.get("tg_session_error") or None),
                      "user": (tg.me.first_name or tg.me.username) if tg.me else None, "channels": s["tg_channels"]},
         "pocket": {"connected": po.connected, "connecting": po.connecting, "account": po.account or s["po_account"],
-                   "is_demo": po.is_demo, "balance": bal, "error": po.error},
+                   "is_demo": po.is_demo, "balance": bal, "error": po.error,
+                   "dual": bool(s.get("po_dual")), "real_feed": __import__("recon").real_feed_view(uid)},
         "auto_trade": s["auto_trade"], "strategy": s["strategy"], "user": public_user(u),
         "loss_block": engine.block_active(s), "daily_block": await engine.daily_guard(uid, s), "trade_bypass": {**{k: False for k in engine.BYPASS_KEYS}, **(s.get("trade_bypass") or {})}, "limits_reset_at": s.get("limits_reset_at"), "ssid_health": __import__("watch").ssid_view(s), "trade_channels": [{"id": str(c["id"]), "title": c.get("title")} for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", [])],
     }
@@ -261,6 +263,9 @@ async def write_settings(body: SettingsIn, u: dict = Depends(get_current_user)):
         import watch
         fields.update(watch.on_ssid_saved(await get_settings(uid), fields))
     await update_settings(uid, fields)
+    if fields.get("po_dual") or (fields.get("po_ssid_real") and (await get_settings(uid)).get("po_dual")):
+        import recon
+        await recon.real_feed(uid, force=True)
     return public_settings(await get_settings(uid))
 
 
@@ -807,7 +812,7 @@ async def stats(u: dict = Depends(get_current_user)):
         {"user_id": uid, "kind": "virtual", "strategy": "fixed", "status": "closed", "overlap": {"$ne": True}, "opened_at": {"$gte": iso(now() - timedelta(days=30))}},
         {"_id": 0, "result": 1, "opened_at": 1, "closed_at": 1, "channel_id": 1}).to_list(20000)
     po = po_for(uid)
-    real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False), "delay_s": await engine.demo_delay_average(uid)}
+    real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False) or (bool(s.get("po_dual")) and __import__("recon").real_feed_view(uid)["connected"]), "dual": bool(s.get("po_dual")), "delay_s": await engine.demo_delay_average(uid)}
     return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "real_shadow": real_shadow, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
             "channels": ch_names, "time_stats": chartx.time_stats(ts_rows, s["signal_tz"]),
             "per_channel": chartx.per_channel(vrows, ts_rows, titles, start, list(STRATEGIES), s["signal_tz"])}
@@ -1060,6 +1065,9 @@ async def autostart():
             if ssid:
                 with suppress(Exception):
                     await po_for(uid).connect(ssid, s["po_account"])
+        if s.get("po_dual") and s.get("po_ssid_real"):
+            import recon
+            await recon.real_feed(uid, force=True)
 
 
 @app.on_event("startup")

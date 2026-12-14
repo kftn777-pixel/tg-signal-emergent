@@ -2,12 +2,14 @@ import SsidHealth from "@/components/SsidHealth";
 import { OpenWalletButton } from "@/components/OpenWalletButton";
 import { useEffect, useRef, useState } from "react";
 import { Wallet, Plug, Unplug } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { toast } from "sonner";
 import { api, call, fmt } from "@/lib/api";
 import { Panel, Field, StatusDot, inputCls, btnPrimary, btnGhost, btnDanger } from "@/components/kit";
 
@@ -61,7 +63,17 @@ export default function PocketPanel({ status, settings, refresh }) {
     refresh();
   };
 
+  const setDual = async (on) => {
+    if (on && !settings?.has_po_ssid_real) return toast.error("Сначала сохраните SSID реального счёта");
+    setBusy(true);
+    await call(() => api.put("/settings", { po_dual: on }), on ? "DEMO + REAL: ставки на DEMO, REAL ведётся виртуально" : "Режим DEMO + REAL выключен");
+    setBusy(false);
+    refresh();
+  };
+
   const state = p.connected ? "on" : busy || p.connecting ? "wait" : "off";
+  const feed = p.real_feed || {};
+  const dualReal = p.connected && p.account === "real";
   return (
     <Panel
       testId="pocket-panel"
@@ -89,6 +101,23 @@ export default function PocketPanel({ status, settings, refresh }) {
           </div>
         )}
         <AccountSwitch account={account} onPick={pick} />
+        <div data-testid="po-dual" className={`border p-2 transition-colors ${p.dual ? "border-amber-500/40 bg-amber-500/5" : "border-zinc-800"}`}>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <Checkbox data-testid="po-dual-checkbox" checked={!!p.dual} disabled={busy} onCheckedChange={(v) => setDual(!!v)} className="mt-0.5 rounded-sm border-zinc-600 data-[state=checked]:bg-[#F5A623] data-[state=checked]:border-[#F5A623] data-[state=checked]:text-black" />
+            <span className="text-[11px] leading-relaxed">
+              <span className="font-semibold text-zinc-100">DEMO + REAL одновременно</span>
+              <span className="block text-zinc-400">Ставки идут на DEMO, а REAL-счёт ведётся виртуально по его живым котировкам — без реальных денег. Результат — в карточке «REAL · виртуальная сверка».</span>
+            </span>
+          </label>
+          {p.dual && (
+            <div data-testid="po-dual-status" className="mt-1.5 pl-6 text-[11px] font-mono">
+              {dualReal ? <span className="text-[#FF3B30]">Бот сейчас подключён к REAL — ставки идут реальными деньгами. Для этого режима подключите DEMO.</span>
+                : feed.connected ? <span className="text-[#00E676]">REAL подключён для котировок · ставок на REAL нет</span>
+                : feed.connecting ? <span className="text-[#F5A623]">Подключаю REAL для котировок…</span>
+                : <span className="text-[#FF9500]">REAL не подключён{feed.error ? ` — ${feed.error}` : ""}. Обновите SSID реального счёта.</span>}
+            </div>
+          )}
+        </div>
         <Field label={`SSID ${account === "demo" ? "демо" : "реального"} счёта ${hasSsid ? "· сохранён" : ""}`}>
           <div className="flex gap-1">
             <Input

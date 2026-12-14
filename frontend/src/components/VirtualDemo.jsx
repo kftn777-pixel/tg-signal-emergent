@@ -46,7 +46,7 @@ function RealShadowCard({ data }) {
       <span className="absolute left-0 top-0 h-full w-0.5 bg-[#F5A623]" />
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-semibold">REAL · виртуальная сверка</span>
-        <span className={`text-[10px] font-mono ${data?.connected ? "text-[#00E676]" : "text-zinc-500"}`}>{data?.connected ? "REAL подключён" : "ожидает REAL"}</span>
+        <span className={`text-[10px] font-mono ${data?.connected ? "text-[#00E676]" : "text-zinc-500"}`}>{data?.connected ? (data?.dual ? "DEMO + REAL" : "REAL подключён") : "ожидает REAL"}</span>
       </div>
       <div className={`font-mono tabular-nums text-lg ${positive ? "text-[#00E676]" : "text-[#FF3B30]"}`} data-testid="real-shadow-profit">{positive ? "+" : ""}{fmt(profit)}</div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-mono text-zinc-400 border-t border-amber-500/20 pt-2">

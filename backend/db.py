@@ -23,6 +23,7 @@ DEFAULT_SETTINGS = {
     "po_ssid_real": "",
     "po_account": "demo",
     "po_autoconnect": False,
+    "po_dual": False,
     "auto_trade": False,
     "sequential": False,
     "trade_windows_on": False,

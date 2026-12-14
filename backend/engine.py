@@ -1111,10 +1111,15 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
     if delay_s:
         await asyncio.sleep(delay_s)
     po = po_for(ctx["uid"])
-    if not po.connected or po.is_demo is not False:
-        return None
+    if not (po.connected and po.is_demo is False):
+        # «DEMO + REAL одновременно»: bets go to DEMO, REAL is tracked virtually through a quotes-only connection
+        import recon
+        if not s.get("po_dual") or not await recon.real_feed(ctx["uid"]):
+            return None
     t_open = time.time()
-    open_p, src = await prices.live_price(ctx["uid"], p["po_asset"])
+    open_p, src = await prices.real_live_price(ctx["uid"], p["po_asset"])
+    if open_p is None:
+        open_p, src = await prices.live_price(ctx["uid"], p["po_asset"])
     if open_p is None:
         return None
     payout, pay_src = await prices.payout_now(ctx["uid"], p["po_asset"])
@@ -1125,7 +1130,9 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
          "close_price": None, "price_source": src, "balance_after": None}
     await db.trades.insert_one(dict(t))
     await asyncio.sleep(p["expiry_seconds"])
-    close_p, close_src = await prices.live_price(ctx["uid"], p["po_asset"])
+    close_p, close_src = await prices.real_live_price(ctx["uid"], p["po_asset"])
+    if close_p is None:
+        close_p, close_src = await prices.live_price(ctx["uid"], p["po_asset"])
     if close_p is None:
         _, close_p, close_src = await virtual_close(ctx["uid"], p, t_open, open_p, src)
     if close_p is None:
