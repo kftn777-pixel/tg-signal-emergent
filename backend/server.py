@@ -1013,6 +1013,8 @@ import recovery
 app.include_router(recovery.router)
 import open_wallet
 app.include_router(open_wallet.router)
+import aianalytics
+app.include_router(aianalytics.router)
 app.middleware("http")(cluster.proxy_middleware)
 app.add_middleware(CORSMiddleware, allow_credentials=True,
                    allow_origins=ALLOWED_ORIGINS,

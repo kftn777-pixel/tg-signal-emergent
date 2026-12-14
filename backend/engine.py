@@ -1264,6 +1264,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
         return "Pocket Option: автоторговля выключена"
     if not ctx["real_enabled"]:
         return "Pocket Option: ставки для этого канала выключены"
+    if p["po_asset"] in ((ctx["ch"] or {}).get("blocked_assets") or []):
+        return f"Pocket Option: пара {p['po_asset']} отключена для канала (ИИ аналитика)"
     if ctx["ch"] and not bypass(s, "schedule"):
         from journal import schedule_block
         block = await schedule_block(uid, ctx["ch"], s)

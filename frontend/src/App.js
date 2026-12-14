@@ -18,6 +18,7 @@ import HelpPage from "@/pages/HelpPage";
 import OwnSignalsPage from "@/pages/OwnSignalsPage";
 import SignalHistoryPage from "@/pages/SignalHistoryPage";
 import ResourcesPage from "@/pages/ResourcesPage";
+import AiAnalyticsPage from "@/pages/AiAnalyticsPage";
 import { LinkLoginPage, ResetPage } from "@/pages/EmailAuthPages";
 import HelpWidget from "@/components/help/HelpWidget";
 import HoverHint from "@/components/help/HoverHint";
@@ -51,6 +52,7 @@ function AppRouter() {
       <Route path="/special" element={<Protected><SpecialPage /></Protected>} />
       <Route path="/own" element={<Protected><OwnSignalsPage /></Protected>} />
       <Route path="/history" element={<Protected><SignalHistoryPage /></Protected>} />
+      <Route path="/ai-analytics" element={<Protected><AiAnalyticsPage /></Protected>} />
       <Route path="/resources" element={<Protected admin><ResourcesPage /></Protected>} />
       <Route path="/logs" element={<Protected><LogsPage /></Protected>} />
       <Route path="/support" element={<Protected><SupportPage /></Protected>} />
