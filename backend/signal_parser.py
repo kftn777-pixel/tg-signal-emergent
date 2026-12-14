@@ -77,7 +77,8 @@ OTC_RX = re.compile(r"OTC|ОТС", re.I)
 SKIP_RX = re.compile(r"перекр|догон|martingale|\bx\d|итог|результат|\bwin\b|\bloss\b|плюс|минус|отч[её]т", re.I)
 ENTRY_RX = re.compile(r"(?:время|вход|в|at|entry)\s*(\d{1,2}):(\d{2})", re.I)
 CALL_WORDS = ("вверх", "выше", "call", "up", "buy", "покуп", "🔼", "⬆", "📈")
-GOODTRADE_LIMIT_RX = re.compile(r"перекрыти[ея]\s+до\s*\d+(?:[.,]\d+)?\s*x", re.I)
+# Cyrillic «х» and «×» are used interchangeably with Latin «x» in the cards.
+GOODTRADE_LIMIT_RX = re.compile(r"перекрыти[еяй][\s|:\-–—]+до\s*\d+(?:[.,]\d+)?\s*[xх×]", re.I)
 STRUCTURED_SIGNAL_RX = re.compile(r"(?:валютн\w*\s+пар|направлени\w*|экспираци\w*)", re.I)
 
 
