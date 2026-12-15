@@ -11,7 +11,6 @@
 - Per-channel custom plain-word parsing rules stored with channel memory, prioritized during parsing.
 - Bot panel master «Отключение блокировок сигналов» toggle: temporarily bypasses 8 pre-entry block checks; per-check bypass via "i" mini-window; yellow indicator «Отключено блокировок: N из 8». Never bypassed: trade-off switch, subscription, Pocket Option connection, stuck-trade guard. Distinct from destructive «Снять ВСЕ блокировки».
 - Global principle: AI history-profit-based recommendations appear next to every configurable interval throughout the project.
-- Entry-delay compensation per channel: some channels pre-adjust signals for latency; goal is to neutralize signal-publication delay before real trade entry.
 
 ## Brand personality & voice
 
@@ -25,32 +24,32 @@
 - Partial-signal UX: fragments marked «Часть сигнала принята: …» instead of «Не сигнал».
 - Manual override rows (Форс/Отмена) disappear when the 1-second decision window starts; «1-я сделка» dialog enables «Запустить сделку» only after direction chosen.
 - Telegram panel: «Резервный бот» block (token never displayed); per-channel «дубль ботом» toggle.
+- Channel rows include an entry-delay control: toggle, delay in seconds, and an «авто» checkbox.
 - Strategy screen shows unverifiable-from-candles conditions as non-blocking warnings.
 - «Свои сигналы»: second-based timeframes (S5–S30), setup-check interval 0–3600 s; WR filter refresh interval default 3600 s.
 - Auto-refresh of best pairs: toggle in «Проверка на истории», manual interval 0–86400 s, yellow highlight of recommended value, «apply AI recommendation» button with rationale.
 - Per-signal diagnostics text on cards («Идёт проверка на истории…», «Pocket Option не подключён», «отсеяно по WR»).
 - Schedule editor «Расписание»: «Всегда/Авто/Только выбранные интервалы», green selected days, yellow AI-recommended days, «Заполнить рекомендациями».
 - Unified AI-recommendation pattern (yellow hints, shared component in kit.jsx); hints hidden when insufficient history.
-- Entry-delay control in both channel panels (Telegram and «Свои сигналы»), placed next to expiry: hourglass toggle + seconds field (1–600) + «авто» checkbox. During wait, signal card shows «Задержка входа N с — жду открытия на Pocket Option».
 
 ## Decisions, constraints & rationale
 
-- Ingestion: Telethon primary; backup relay bot (Bot API long polling); token stored server-side (never displayed); bot must be admin. Dedupe via `tg_deliveries` keyed `uid:chat_id:msg_id`; media errors non-fatal.
+- Ingestion: Telethon primary; backup relay bot (Bot API long polling); token stored server-side (never displayed); bot must be admin. Dedupe via `tg_deliveries` keyed `uid:chat_id:msg_id`; media errors non-fatal. After connecting, the bot re-reads the channel's recent messages (added in current build).
 - Good Trade card format parsed deterministically; card result beats channel memory; OCR lowercase pair tolerance. Non-ASCII text broke AI parsing — deterministic fallback parse without AI added.
-- Partial-signal assembly: parts buffered per «user + channel» 15 min, merged in any order; trade only when pair + direction present; missing expiry/time → default; stale parts expire; service texts (reports) excluded. Single-message signals and photo-album stitching unaffected.
+- Partial-signal assembly: parts buffered per «user + channel» 15 min, merged in any order; trade only when pair + direction present; missing expiry/time → default; stale parts expire; service texts (reports) excluded.
 - Lateness: image limit 3 min; vision retries parallel; ambiguous results kept.
+- Per-channel entry delay feature (toggle + seconds + «авто» mode) is included in the current build.
 - Stake sizing: standalone «Мартингейл»; combined «% от баланса/Фикс. + Мартингейл» (whitelisted server-side keys).
 - Session plans: parser accepts «свеча/позиция/если зайдёт/не зайдёт», directions вверх/вниз/выше/ниже; candle evaluated 1 s before close; price queries capped 0.4 s; force unblocks stake first; overrides only until the 1-second window.
 - Channel memory (chmodel) with corrections via «ИИ» button; per-channel rules top priority, applied without restart.
-- **User-signal rule engine**: indicator conditions incl. Vortex; confirmation conditions — (1) «Vortex 2 и 14 согласованы» (fast VI reversal in signal direction within last 2 candles, slow Vortex 14 confirms) and (2) Stochastic 14/3/3 cross in correct half of range. AI prompt requires both when a screenshot shows Vortex 2 + Vortex 14 + Stochastic 14/3/3. Validated to not affect existing strategies.
+- **User-signal rule engine**: supports indicator conditions incl. Vortex; confirmation conditions — (1) «Vortex 2 и 14 согласованы» (fast VI reversal in signal direction within last 2 candles, slow Vortex 14 confirms) and (2) Stochastic 14/3/3 cross in correct half of range (buy from lower half, sell from upper). AI prompt instructs requiring both confirmations when a screenshot shows Vortex 2 + Vortex 14 + Stochastic 14/3/3 instead of a lone fast Vortex. Validated to not affect existing strategies.
 - «Коррекция по истории» autotunes filter params (zone, reversal depth, Vortex periods) via 100 iterations over trade history. Rules are per-strategy in DB — code changes require user to «Пересоставить правила» and re-enable the signal.
+- Fixed in current build: black screen bug in «Свои сигналы».
 - Alert helper is a standalone module; special-project autostart: backend "is live" check per cycle, journaled, persists.
-- **Entry-delay feature**: virtual trade opens immediately (unaffected); delay applies only before the Pocket Option real trade (and its trade record) in the executor. Auto mode computes average lag over the channel's last 3 real trades as the difference between virtual open time and actual DEMO/REAL open time (uses historical trades — no new field, works before 3 delayed trades accumulate). Manual and auto settings stored per channel. Deliberately NOT delayed: session-plan entries «на закрытии свечи» (timing critical). Verified: compile, isolated calc smoke test (manual/auto/off), backup-bot test, frontend build.
 
 ## Open questions & assumptions
 
-- Railway deploy handled by user; entry-delay feature goes live only after deploy.
+- Railway deploy handled by user; after deploy, entry-delay control appears in channel rows and «Калашников» requires «Пересоставить правила».
 - Partial-assembly buffer (15 min) assumed sufficient; aborted partial signals expire silently by design.
 - Broker-side Pocket Option messages can be confused with app-generated errors — UX distinction still imperfect.
 - Whether user has re-composed «Калашников» rules with the new confirmation filters is unconfirmed; fewer entries but higher win rate expected.
-- Assumed auto-delay average over last 3 trades is an adequate latency estimator per channel.
