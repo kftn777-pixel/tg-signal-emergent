@@ -11,7 +11,7 @@
 - Per-channel custom plain-word parsing rules stored with channel memory, prioritized during parsing.
 - Bot panel master «Отключение блокировок сигналов» toggle: temporarily bypasses 8 pre-entry block checks; per-check bypass via "i" mini-window; yellow indicator «Отключено блокировок: N из 8». Never bypassed: trade-off switch, subscription, Pocket Option connection, stuck-trade guard. Distinct from destructive «Снять ВСЕ блокировки».
 - Global principle: AI history-profit-based recommendations appear next to every configurable interval throughout the project.
-- **«ИИ аналитика» tab** (top menu, next to «Сверка»): (1) compares DEMO/REAL trades with virtual outcomes for the same signals, explains divergences (entry latency, payout difference, broker-side non-opening) and gives AI hints for fixes; (2) ranks channels/strategies by resilience (profit, win rate, share of profitable days, drawdown) and proposes improvements — enable/disable real bets per channel, disable losing pair within a channel, channel settings (e.g. stake multiplier) — each applied via its own toggle, plus «Включить все»/«Выключить все» and an auto-apply toggle for future analyses. Analysis runs via «Обновить анализ ИИ» over a chosen period.
+- Entry-delay compensation per channel: some channels pre-adjust signals for latency; goal is to neutralize signal-publication delay before real trade entry.
 
 ## Brand personality & voice
 
@@ -31,7 +31,7 @@
 - Per-signal diagnostics text on cards («Идёт проверка на истории…», «Pocket Option не подключён», «отсеяно по WR»).
 - Schedule editor «Расписание»: «Всегда/Авто/Только выбранные интервалы», green selected days, yellow AI-recommended days, «Заполнить рекомендациями».
 - Unified AI-recommendation pattern (yellow hints, shared component in kit.jsx); hints hidden when insufficient history.
-- «ИИ аналитика»: stability table sorted most-stable-first; improvements as toggle rows with rationale; toggles apply immediately and revert on off.
+- Entry-delay control in both channel panels (Telegram and «Свои сигналы»), placed next to expiry: hourglass toggle + seconds field (1–600) + «авто» checkbox. During wait, signal card shows «Задержка входа N с — жду открытия на Pocket Option».
 
 ## Decisions, constraints & rationale
 
@@ -42,14 +42,15 @@
 - Stake sizing: standalone «Мартингейл»; combined «% от баланса/Фикс. + Мартингейл» (whitelisted server-side keys).
 - Session plans: parser accepts «свеча/позиция/если зайдёт/не зайдёт», directions вверх/вниз/выше/ниже; candle evaluated 1 s before close; price queries capped 0.4 s; force unblocks stake first; overrides only until the 1-second window.
 - Channel memory (chmodel) with corrections via «ИИ» button; per-channel rules top priority, applied without restart.
-- **User-signal rule engine**: supports indicator conditions incl. Vortex; confirmation conditions — «Vortex 2 и 14 согласованы» (fast VI reversal in signal direction within last 2 candles, slow Vortex 14 confirms) and Stochastic 14/3/3 cross in correct half of range (buy from lower half, sell from upper). AI prompt requires both when a screenshot shows Vortex 2 + Vortex 14 + Stochastic 14/3/3. New conditions validated to not affect existing strategies.
+- **User-signal rule engine**: indicator conditions incl. Vortex; confirmation conditions — (1) «Vortex 2 и 14 согласованы» (fast VI reversal in signal direction within last 2 candles, slow Vortex 14 confirms) and (2) Stochastic 14/3/3 cross in correct half of range. AI prompt requires both when a screenshot shows Vortex 2 + Vortex 14 + Stochastic 14/3/3. Validated to not affect existing strategies.
 - «Коррекция по истории» autotunes filter params (zone, reversal depth, Vortex periods) via 100 iterations over trade history. Rules are per-strategy in DB — code changes require user to «Пересоставить правила» and re-enable the signal.
 - Alert helper is a standalone module; special-project autostart: backend "is live" check per cycle, journaled, persists.
-- **ИИ аналитика**: virtual outcomes are later adjusted to broker results, so divergence comparison uses the original (pre-adjustment) virtual outcome. Disabling a pair via analytics blocks only real bets of that channel; virtual tracking continues. Toggle moves always auto-apply; off reverts previous value. Analytics implemented server-side + new tab; server part only syntax-checked (no live verification until deploy).
+- **Entry-delay feature**: virtual trade opens immediately (unaffected); delay applies only before the Pocket Option real trade (and its trade record) in the executor. Auto mode computes average lag over the channel's last 3 real trades as the difference between virtual open time and actual DEMO/REAL open time (uses historical trades — no new field, works before 3 delayed trades accumulate). Manual and auto settings stored per channel. Deliberately NOT delayed: session-plan entries «на закрытии свечи» (timing critical). Verified: compile, isolated calc smoke test (manual/auto/off), backup-bot test, frontend build.
 
 ## Open questions & assumptions
 
-- Railway deploy handled by user; server-side changes only for partial-signal logic pass. Deploy of «ИИ аналитика» pending user confirmation («деплой»).
+- Railway deploy handled by user; entry-delay feature goes live only after deploy.
 - Partial-assembly buffer (15 min) assumed sufficient; aborted partial signals expire silently by design.
-- Broker-side Pocket Option messages can be confused with app-generated errors — UX distinction still imperfect; the new analytics divergence explanations may help clarify.
+- Broker-side Pocket Option messages can be confused with app-generated errors — UX distinction still imperfect.
 - Whether user has re-composed «Калашников» rules with the new confirmation filters is unconfirmed; fewer entries but higher win rate expected.
+- Assumed auto-delay average over last 3 trades is an adequate latency estimator per channel.
