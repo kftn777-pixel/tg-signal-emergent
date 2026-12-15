@@ -6,6 +6,7 @@ import { api, call } from "@/lib/api";
 import PrioritySelect from "@/components/PrioritySelect";
 import { ScheduleButton } from "@/components/ScheduleButton";
 import { ExpiryOverride } from "@/components/ExpiryOverride";
+import { EntryDelay } from "@/components/EntryDelay";
 import { ChannelMartingale } from "@/components/ChannelMartingale";
 import { SnapButton } from "@/components/SnapButton";
 import { MultInput } from "@/components/MultInput";
@@ -29,6 +30,7 @@ function Row({ d, ch, reload }) {
       <SnapButton c={c} />
       <FocusButton id={c.id} title={c.title} />
       <ExpiryOverride c={c} onSave={(p, msg) => patch(p, msg)} />
+      <EntryDelay c={c} testIdPrefix="own-channel" onSave={(p, msg) => patch(p, msg)} />
       <ChannelMartingale c={c} onSave={(p, msg) => patch(p, msg)} />
       <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">по очереди
         <Switch data-testid={`own-channel-seq-${d.id}`} checked={!!c.sequential} onCheckedChange={(v) => patch({ sequential: v }, v ? "Последовательный приём включён" : "Последовательный приём выключен")} className="scale-75 data-[state=checked]:bg-[#00B8D4]" />

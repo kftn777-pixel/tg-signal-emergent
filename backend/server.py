@@ -142,6 +142,8 @@ class ChannelItem(BaseModel):
     candle_sync: Optional[bool] = None
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
+    entry_delay: Optional[bool] = None
+    entry_delay_s: Optional[int] = Field(None, ge=1, le=600)
     snap_guard: Optional[bool] = None
     snap_threshold: Optional[int] = Field(None, ge=30, le=95)
     mg_own: Optional[bool] = None
