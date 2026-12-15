@@ -322,7 +322,7 @@ function ChannelManager({ selected, settings, refresh }) {
         {selected.map((c) => (
           <div key={c.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
             <span className="truncate basis-full">{c.title}</span>
-            <SessionStartButton c={c} />
+            <SessionStartButton c={c} onAutoChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, session_auto: v } : x)), v ? "Автоматический запуск сессий включён" : "Автоматический запуск сессий выключен")} />
             <MultInput c={c} onSave={(m) => save(selected.map((x) => (x.id === c.id ? { ...x, mult: m } : x)), "Множитель сохранён")} />
             <select data-testid={`tg-channel-mode-${c.id}`} value={c.parse_mode || "auto"} title="Режим разбора сигналов"
               onChange={(e) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: e.target.value } : x)), "Режим разбора сохранён")}

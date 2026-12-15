@@ -129,6 +129,7 @@ class ChannelItem(BaseModel):
     title: str = ""
     real: bool = True
     bot_listen: bool = False
+    session_auto: bool = False
     sequential: bool = False
     mult: float = Field(1.0, gt=0, le=20)
     preset: Optional[dict] = None
@@ -722,6 +723,27 @@ async def bot_session_start(body: SessionStartIn, u: dict = Depends(get_current_
     if not r.get("ok"):
         raise HTTPException(409, r.get("error", "Не удалось запустить сделку"))
     return r
+
+
+@api.get("/bot/session-preview")
+async def bot_session_preview(chat_id: str, u: dict = Depends(get_current_user)):
+    uid = uid_of(u)
+    s = await get_settings(uid)
+    ch = next((c for group in ("tg_channels", "yt_channels", "own_channels") for c in s.get(group, []) if str(c.get("id")) == str(chat_id)), None)
+    channel_key = str((ch or {}).get("merge_with") or chat_id)
+    sess = await db.channel_sessions.find_one({"user_id": uid, "channel_key": channel_key}, {"_id": 0})
+    if not sess or not sess.get("asset"):
+        return {"session_active": False, "auto": bool((ch or {}).get("session_auto"))}
+    session_log = await db.session_log.find_one({"id": sess.get("log_id")}, {"_id": 0, "started_at": 1})
+    query = {"user_id": uid, "channel_id": chat_id, "parsed.is_signal": True}
+    if session_log and session_log.get("started_at"):
+        query["received_at"] = {"$gte": session_log["started_at"]}
+    sig = await db.signals.find_one(query, {"_id": 0, "id": 1, "received_at": 1, "parsed": 1}, sort=[("received_at", -1)])
+    parsed = (sig or {}).get("parsed") or {}
+    return {"session_active": True, "auto": bool((ch or {}).get("session_auto")), "asset": sess["asset"],
+            "otc": bool(sess.get("otc")), "direction": parsed.get("direction"), "entry_time": parsed.get("entry_time"),
+            "expiry_seconds": parsed.get("expiry_seconds"), "signal_id": (sig or {}).get("id"),
+            "signal_at": (sig or {}).get("received_at")}
 
 
 @api.post("/signals/test")

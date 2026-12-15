@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Zap, Ban, Play } from "lucide-react";
 import { api, call } from "@/lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { btnPrimary, btnGhost, inputCls } from "@/components/kit";
 
@@ -24,7 +25,7 @@ function DirChoice({ onPick, onClose, title, testPrefix }) {
   );
 }
 
-export function SessionStartButton({ c }) {
+export function SessionStartButton({ c, onAutoChange }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [asset, setAsset] = useState("");
@@ -34,7 +35,8 @@ export function SessionStartButton({ c }) {
   const [expSec, setExpSec] = useState("");
   const [amount, setAmount] = useState("");
   const [otc, setOtc] = useState("auto");
-  const reset = () => { setOpen(false); setAsset(""); setT(""); setDir(null); setExpMin(""); setExpSec(""); setAmount(""); setOtc("auto"); };
+  const [previewKey, setPreviewKey] = useState("");
+  const reset = () => { setOpen(false); setAsset(""); setT(""); setDir(null); setExpMin(""); setExpSec(""); setAmount(""); setOtc("auto"); setPreviewKey(""); };
   const expiry = (parseInt(expMin, 10) || 0) * 60 + (parseInt(expSec, 10) || 0);
   const setExp = (sec) => { setExpMin(sec >= 60 ? String(Math.floor(sec / 60)) : ""); setExpSec(sec % 60 ? String(sec % 60) : ""); };
   const amt = parseFloat(amount.replace(",", "."));
@@ -55,8 +57,32 @@ export function SessionStartButton({ c }) {
     if (r) reset();
   };
   const canRun = !!dir && timeOk && expOk && amtOk;
+  useEffect(() => {
+    if (!open) return undefined;
+    let active = true;
+    const load = async () => {
+      const r = await api.get(`/bot/session-preview?chat_id=${encodeURIComponent(c.id)}`).catch(() => null);
+      if (!active || !r?.data?.session_active) return;
+      const p = r.data;
+      const key = [p.signal_id || "session", p.asset, p.otc, p.direction, p.entry_time, p.expiry_seconds].join("|");
+      if (key === previewKey) return;
+      setPreviewKey(key);
+      setAsset(p.asset || "");
+      setOtc(p.otc == null ? "auto" : p.otc ? "yes" : "no");
+      setDir(p.direction || null);
+      setT(p.entry_time || "");
+      setExp(p.expiry_seconds || 0);
+    };
+    load();
+    const timer = window.setInterval(load, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [open, c.id, previewKey]);
   return (
     <>
+      <label className="inline-flex items-center gap-1 text-[10px] text-zinc-400" title="Начинать первую сделку автоматически по сигналам канала">
+        <Switch data-testid={`tg-channel-session-auto-${c.id}`} checked={!!c.session_auto} onCheckedChange={onAutoChange} className="scale-75 data-[state=checked]:bg-[#00E676]" />
+        Автомат
+      </label>
       <button data-testid={`tg-channel-session-start-${c.id}`} onClick={() => setOpen(true)} disabled={busy} title="Вручную запустить первую сделку сессии по этому каналу"
         className={`${btn} text-[#00E676] hover:text-emerald-300 disabled:text-zinc-600`}>
         {busy ? "..." : <><Play size={11} /> 1-я сделка</>}
