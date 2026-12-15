@@ -13,6 +13,7 @@ import logging
 from PIL import Image, ImageOps
 from emergentintegrations.llm.chat import ImageContent, LlmChat, UserMessage
 from llm_json import read_json
+from signal_parser import expiry_from_text
 
 log = logging.getLogger("tg_media")
 
@@ -41,12 +42,57 @@ direction — ОБЯЗАТЕЛЬНО определи, если видны:
 
 Не придумывай направление из общего тренда, случайных индикаторов или паттернов свечей без пометки трейдера.
 Сохраняй OTC, время входа, экспирацию, условные ветки плана если явно написаны трейдером.
-Если это карточка GOODTRADE SIGNALS с таблицей «Валютная пара / Время / Направление / Экспирация / Перекрытие», перепиши значения всех этих строк в signal_text. «Перекрытие до 3x» — это лимит перекрытия для сигнала, а не отдельная команда перекрытия.
+Если это карточка GOODTRADE SIGNALS с таблицей «Валютная пара / Время / Направление / Экспирация / Перекрытие», перепиши значения всех этих строк в signal_text. Варианты подписей: «Валютная пара», «Время», «Направление», «Экспирация», «Перекрытие»; значения могут быть на русском или английском. Не игнорируй таблицу из-за графика, интерфейса Telegram, красных рукописных пометок или текста вокруг неё. «Перекрытие до 3x» — это лимит перекрытия для сигнала, а не отдельная команда перекрытия.
 Альбом читай в порядке картинок, не пропускай первую. При конфликтующих новых сигналах ambiguous=true.
 Стикер/GIF/кадр видео — так же читай как изображение, определи актив/текст если он видим.
 """
 
 # ── Image normalization ────────────────────────────────────────────────────────
+
+def lower_region(data: bytes) -> bytes:
+    """Return the lower part of a screenshot where signal tables commonly appear."""
+    with Image.open(io.BytesIO(data)) as source:
+        im = ImageOps.exif_transpose(source).convert("RGB")
+        top = int(im.height * 0.32)
+        crop = im.crop((0, top, im.width, im.height))
+        crop.thumbnail((2200, 2200))
+        out = io.BytesIO()
+        crop.save(out, format="JPEG", quality=92)
+        return out.getvalue()
+
+
+CARD_DIR_WORDS = (("покуп", "call"), ("куп", "call"), ("call", "call"), ("вверх", "call"), ("up", "call"), ("buy", "call"), ("long", "call"),
+                  ("продаж", "put"), ("прода", "put"), ("put", "put"), ("вниз", "put"), ("down", "put"), ("sell", "put"), ("short", "put"))
+
+
+def parse_goodtrade_card(text: str) -> dict:
+    """Card «Торговый сигнал»: Валютная пара / Время / Направление / Экспирация / Перекрытие.
+    Deterministic fallback for when vision returns the table text but leaves the structured fields empty."""
+    t = " ".join((text or "").split())
+    if not re.search(r"торгов", t, re.I) and not re.search(r"валютн", t, re.I):
+        return {}
+    out = {}
+    m = re.search(r"(?:валютн\w*\s+)?пар[аы]\s*[:\-]?\s*([A-Za-z]{2,7}\s*/\s*[A-Za-z]{2,7})\s*(OTC|ОТС)?", t, re.I)
+    if m:
+        out["asset"] = re.sub(r"(?:OTC|ОТС)$", "", m.group(1).replace(" ", "").replace("/", "").upper())
+        out["otc"] = bool(m.group(2)) or bool(re.search(r"OTC|ОТС", t, re.I))
+    m = re.search(r"направлени[ея]\s*[:\-]?\s*([A-Za-zа-яА-ЯЁё]+)", t, re.I)
+    if m:
+        w = m.group(1).lower()
+        for prefix, d in CARD_DIR_WORDS:
+            if w.startswith(prefix):
+                out["direction"] = d
+                break
+    m = re.search(r"время\s*[:\-]?\s*(\d{1,2}):(\d{2})", t, re.I)
+    if m:
+        out["entry_time"] = f"{int(m.group(1)):02d}:{m.group(2)}"
+    m = re.search(r"экспираци[яи]\s*[:\-]?\s*([^\n.,;]{1,24})", t, re.I)
+    if m:
+        exp = expiry_from_text(m.group(1))
+        if exp and 5 <= exp <= 14400:
+            out["expiry_seconds"] = exp
+    return out
+
 
 def normalized_image(data: bytes) -> str:
     """Convert image bytes → base64 JPEG for GPT vision.  Accepts JPEG/PNG/WebP/GIF/BMP."""
@@ -414,12 +460,20 @@ async def deliver(manager, messages, chat_id):
                     except Exception as e:
                         log.warning("Focused vision read failed for %s: %s", chat_id, type(e).__name__)
                         return {}
-                focused = await asyncio.gather(*(read_one(b) for b in image_bytes_list))
+                focus_images = []
+                for image_bytes in image_bytes_list:
+                    focus_images.extend((image_bytes, await asyncio.to_thread(lower_region, image_bytes)))
+                focused = await asyncio.gather(*(read_one(b) for b in focus_images))
                 for candidate in focused:
                     if candidate.get("asset") or candidate.get("direction") or candidate.get("signal_text") or candidate.get("visible_text"):
                         out = {**out, **{k: v for k, v in candidate.items() if v not in (None, "")}}
                         if candidate.get("asset") and candidate.get("direction"):
                             break
+            card = parse_goodtrade_card("\n".join(str(out.get(k) or "") for k in ("signal_text", "visible_text")))
+            if card:
+                extra["goodtrade_card"] = True
+                log.info("Goodtrade card parsed for %s: %s", chat_id, card)
+                out = {**out, **{k: v for k, v in card.items() if v not in (None, "")}}
             raw_asset = str(out.get("asset") or "").strip().upper()
             compact_asset = re.sub(r"(?:[_\s/]*(?:OTC|ОТС))$", "", raw_asset, flags=re.I)
             image_otc = bool(out.get("otc") is True or re.search(r"OTC|ОТС", raw_asset, re.I))
@@ -459,7 +513,7 @@ async def deliver(manager, messages, chat_id):
             text = "\n".join(x for x in (text, signal_text if signal_text not in (caption, text) else "") if x)
             if not text and extra.get("image_pair"):
                 text = f"{asset[:3]}/{asset[3:]}{' OTC' if extra['image_pair']['otc'] else ''}"
-            extra["image_context_only"] = not caption and not signal_text and not audios
+            extra["image_context_only"] = not caption and not signal_text and not audios and not extra.get("image_direction")
             extra["image_ai_seconds"] = round(asyncio.get_running_loop().time() - ai_started, 1)
         except Exception as e:
             err_msg = str(e) or type(e).__name__

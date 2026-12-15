@@ -335,6 +335,12 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             await set_signal(sig["id"], ahead=True)
             return await handle_session(uid, sig, asp, s, ch)
     if mode == "session" and not card and not partial:
+        image_direction = sig.get("image_direction")
+        if pair and image_direction in ("call", "put"):
+            # Goodtrade card image: pair + direction read by vision — treat as session entry command
+            sp = {"type": "open", "direction": image_direction, "time": sig.get("image_entry_time"),
+                  "expiry": sig.get("image_expiry_seconds")}
+            return await handle_session(uid, sig, sp, s, ch)
         await set_signal(sig["id"], status="ignored", note="Сессионный режим: сообщение не распознано")
         return {**sig, "status": "ignored"}
     try:
@@ -404,7 +410,8 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     image_direction = sig.get("image_direction")
     if not parsed.get("is_signal") and pair and image_direction in ("call", "put"):
         parsed = {**parsed, "is_signal": True, "asset": pair["asset"], "otc": bool(pair.get("otc")), "direction": image_direction,
-                  "expiry_seconds": parsed.get("expiry_seconds") or s["default_expiry"], "entry_time": parsed.get("entry_time")}
+                  "expiry_seconds": sig.get("image_expiry_seconds") or parsed.get("expiry_seconds") or s["default_expiry"],
+                  "entry_time": sig.get("image_entry_time") or parsed.get("entry_time")}
     if not parsed["is_signal"]:
         await set_signal(sig["id"], status="ignored", parsed=parsed, note="Не сигнал")
         return {**sig, "status": "ignored", "parsed": parsed}
