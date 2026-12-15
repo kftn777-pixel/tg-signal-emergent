@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from emergentintegrations.llm.chat import LlmChat, UserMessage
 
-from auth import get_current_user
+from auth import access_info, get_current_user
 from db import db, get_settings, iso, now
 
 router = APIRouter(prefix="/api/assistant")
@@ -213,6 +213,84 @@ async def cached_snapshot(uid: str) -> str:
     return txt
 
 
+async def diagnosis(uid: str) -> dict:
+    """Read-only check of the real-trade guard chain (engine.run_real) — no side effects."""
+    import engine
+    import watch
+    from hub import po_for
+    s = await get_settings(uid)
+    po = po_for(uid)
+    blockers: list = []
+
+    def add(code, text, fix=None):
+        blockers.append({"code": code, "text": text, "fix": fix})
+
+    if not s["auto_trade"]:
+        add("auto_trade", "Автоторговля выключена — главный тумблер в «Управлении ботом».")
+    b = engine.block_active(s)
+    if b:
+        add("loss_block", f"Торговля на паузе до {b['until'][:16]} UTC: {b['n']} проигрышей подряд в «{b.get('title')}». Красная кнопка на панели управления снимает блок.")
+    try:
+        guard = await engine.daily_guard(uid, s)
+    except Exception:
+        guard = None
+    if guard:
+        add("daily_limits", f"Достигнут дневной лимит: {guard}")
+    if (s.get("recovery_running_until") or "") > iso():
+        add("recovery", "Идёт сверка зависших сделок — новые входы на паузе.")
+    u = await db.users.find_one({"user_id": uid}, {"_id": 0})
+    if not access_info(u)["full_access"]:
+        add("subscription", "Полный доступ неактивен (подписка/пробный закончились) — реальные ставки заблокированы, демо работает.")
+    has_ssid = bool(s.get("po_ssid_real") or s.get("po_ssid_demo"))
+    pocket = {"connected": po.connected, "account": po.account or s.get("po_account"), "error": po.error, "ssid_saved": has_ssid}
+    if has_ssid and not po.connected:
+        add("pocket", f"Pocket Option не подключен — {po.error}. Нажмите «Подключить» на панели PO." if po.error else "Pocket Option не подключен. Нажмите «Подключить» на панели PO.", fix="reconnect_pocket")
+    elif not has_ssid:
+        add("pocket_ssid", "SSID Pocket Option не сохранён — добавьте его на панели PO (F12 → Network → WS → 42[\"auth\",…]).")
+    chs = [c for c in s["tg_channels"] + s.get("yt_channels", []) + s.get("own_channels", []) if c.get("real")]
+    if s["auto_trade"] and not chs:
+        add("no_real_channels", "Реальные ставки выключены для всех каналов (тумблер «реал» у канала).")
+    try:
+        ssid_health = watch.ssid_view(s)
+    except Exception:
+        ssid_health = None
+    since = iso(now() - timedelta(hours=24))
+    rows = await db.signals.find({"user_id": uid, "received_at": {"$gte": since}},
+                                 {"_id": 0, "status": 1, "note": 1, "parsed.is_signal": 1}).sort("received_at", -1).limit(500).to_list(500)
+    notes = defaultdict(int)
+    statuses = defaultdict(int)
+    parsed_n = 0
+    for r in rows:
+        statuses[r.get("status") or "—"] += 1
+        if (r.get("parsed") or {}).get("is_signal"):
+            parsed_n += 1
+        n = (r.get("note") or "").strip()
+        if n:
+            notes[n[:120]] += 1
+    signals_24h = {"total": len(rows), "parsed": parsed_n, "statuses": dict(statuses),
+                   "top_notes": [{"text": k, "n": v} for k, v in sorted(notes.items(), key=lambda x: -x[1])[:6]]}
+    return {"ok": not blockers, "ts": iso(), "auto_trade": s["auto_trade"], "pocket": pocket,
+            "blockers": blockers, "signals_24h": signals_24h, "ssid_health": ssid_health}
+
+
+async def offline_answer(uid: str, q: str) -> str:
+    """Answer without the LLM when the model is unreachable: local diagnostics + history digest."""
+    d = await diagnosis(uid)
+    lines = ["[Модель ИИ временно недоступна — отвечаю по локальной диагностике]"]
+    low = q.lower()
+    if any(w in low for w in ("сделк", "торг", "почему", "стоя", "блок", "не идут", "сигнал")):
+        lines.append("Торговый путь в порядке." if d["ok"] else "Почему сделки могут не идти сейчас:")
+        lines += [f"• {b['text']}" for b in d["blockers"]] or ["• Блокировок не найдено: автоторговля включена, счёт подключён, лимиты не исчерпаны."]
+        s24 = d["signals_24h"]
+        lines.append(f"Сигналы за 24 часа: получено {s24['total']}, распознано {s24['parsed']}.")
+        if s24["top_notes"]:
+            lines.append("Частые сервисные пометки: " + "; ".join(f"«{x['text']}» (×{x['n']})" for x in s24["top_notes"][:3]))
+    else:
+        lines.append("Кратко о ваших настройках и истории:\n" + (await cached_snapshot(uid))[:1200])
+    lines.append("Полный ответ ИИ появится, когда модель снова станет доступна.")
+    return "\n".join(lines)
+
+
 async def ask(uid: str, session_id: str, text: str, page: str = "") -> str:
     hist = await db.assistant_msgs.find({"user_id": uid, "session_id": session_id}, {"_id": 0, "q": 1, "a": 1}).sort("ts", -1).to_list(6)
     prev = "\n".join(f"Пользователь: {h['q']}\nПомощник: {h['a']}" for h in reversed(hist))
@@ -228,13 +306,58 @@ class ChatIn(BaseModel):
     page: Optional[str] = Field(None, max_length=100)
 
 
+@router.get("/diagnosis")
+async def diagnosis_ep(u: dict = Depends(get_current_user)):
+    try:
+        return await diagnosis(u["user_id"])
+    except Exception as e:
+        raise HTTPException(503, f"Диагностика недоступна: {str(e)[:120]}")
+
+
+SAFE_ACTIONS = {"reconnect_pocket"}
+
+
+@router.post("/fix")
+async def fix(body: dict, u: dict = Depends(get_current_user)):
+    uid = u["user_id"]
+    if body.get("action") not in SAFE_ACTIONS:
+        raise HTTPException(400, "Действие недоступно")
+    s = await get_settings(uid)
+    ssid = s.get("po_ssid_demo") if s.get("po_account", "demo") == "demo" else s.get("po_ssid_real")
+    if not ssid:
+        ssid = s.get("po_ssid_demo") or s.get("po_ssid_real")
+    if not ssid:
+        raise HTTPException(400, "SSID не сохранён — подключение возможно только после ввода нового SSID")
+    from hub import po_for
+    from db import update_settings
+    po = po_for(uid)
+    try:
+        await po.connect(ssid, s.get("po_account") or "demo")
+    except Exception as e:
+        raise HTTPException(400, f"Не удалось подключиться: {po.error or e}")
+    await update_settings(uid, {"po_autoconnect": True})
+    await db.assistant_msgs.insert_one({"id": str(uuid.uuid4()), "user_id": uid, "session_id": "system", "q": "[автоисправление] переподключение Pocket Option",
+                                        "a": f"Подключено: счёт {po.account}, баланс {await po.balance()}", "good": None, "ts": iso()})
+    return {"ok": True, "connected": po.connected, "account": po.account, "balance": await po.balance()}
+
+
 @router.post("/chat")
 async def chat(body: ChatIn, u: dict = Depends(get_current_user)):
+    uid = u["user_id"]
     try:
-        a = await ask(u["user_id"], body.session_id, body.message, body.page or "")
+        a = await ask(uid, body.session_id, body.message, body.page or "")
     except Exception as e:
-        raise HTTPException(503, f"ИИ временно недоступен: {str(e)[:120]}")
-    m = {"id": str(uuid.uuid4()), "user_id": u["user_id"], "session_id": body.session_id, "q": body.message, "a": a, "page": body.page, "good": None, "ts": iso()}
+        detail = "ключ ИИ не настроен" if isinstance(e, (KeyError, LookupError)) else str(e)[:120]
+        try:
+            a = await offline_answer(uid, body.message)
+            m = {"id": str(uuid.uuid4()), "user_id": uid, "session_id": body.session_id, "q": body.message, "a": a, "page": body.page,
+                 "good": None, "ts": iso(), "offline": True, "err": detail}
+            await db.assistant_msgs.insert_one(dict(m))
+            m.pop("user_id")
+            return m
+        except Exception:
+            raise HTTPException(503, f"ИИ временно недоступен: {detail}")
+    m = {"id": str(uuid.uuid4()), "user_id": uid, "session_id": body.session_id, "q": body.message, "a": a, "page": body.page, "good": None, "ts": iso()}
     await db.assistant_msgs.insert_one(dict(m))
     m.pop("user_id")
     return m

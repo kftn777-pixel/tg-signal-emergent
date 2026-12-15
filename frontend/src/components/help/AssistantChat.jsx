@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Send, ThumbsDown, ThumbsUp, RotateCcw } from "lucide-react";
+import { Send, ThumbsDown, ThumbsUp, RotateCcw, Bot } from "lucide-react";
 import { api } from "@/lib/api";
 import { Md } from "@/components/help/Md";
 
@@ -18,6 +18,11 @@ function Msg({ m, onRate }) {
       <div className="self-end max-w-[85%] bg-zinc-800 px-2 py-1 text-zinc-100">{m.q}</div>
       {m.a ? (
         <div className="max-w-[95%] border border-zinc-800 px-2 py-1.5 text-zinc-300">
+          {m.offline && (
+            <div data-testid="help-offline-badge" className="mb-1 flex items-center gap-1 text-[10px] text-[#F5A623]">
+              <Bot size={10} /> Ответ без модели ИИ (локальная диагностика){m.err ? `: ${m.err}` : ""}
+            </div>
+          )}
           <Md text={m.a} />
           {m.id && !m.pending && (
             <div className="flex gap-2 mt-1 text-zinc-500">
@@ -69,8 +74,15 @@ export default function AssistantChat({ seed, onSeedUsed, listen = false, classN
     return () => window.removeEventListener("ask-ai", f);
   }, [listen, send]);
   const rate = async (m, good) => { await api.post("/assistant/feedback", { id: m.id, good }); setMsgs((l) => l.map((x) => (x.id === m.id ? { ...x, good } : x))); };
+  const [healthSeen, setHealthSeen] = useState(false);
   return (
     <div data-testid="help-chat" className={`flex flex-col gap-2 text-xs ${className}`}>
+      {!healthSeen && msgs.length === 0 && (
+        <button data-testid="help-diagnosis-cta" onClick={() => { setHealthSeen(true); send("Почему не идут сделки? Проверь систему и историю."); }}
+          className="border border-amber-500/40 bg-amber-500/10 text-[#F5A623] px-2 py-1.5 text-left hover:bg-amber-500/20 transition-colors">
+          Сделки не идут? Нажмите — проверю систему и покажу причину
+        </button>
+      )}
       <div ref={box} className="flex-1 overflow-y-auto scroll-thin flex flex-col gap-3 pr-1">
         {msgs.length === 0 && <div className="text-zinc-500">Спросите, как работает любая функция, или что улучшить по вашей истории: «какая стратегия лучше?», «почему заблокировалась торговля?», «как влияет перекрытие?»</div>}
         {msgs.map((m, i) => <Msg key={m.tmp || m.id || i} m={m} onRate={rate} />)}
