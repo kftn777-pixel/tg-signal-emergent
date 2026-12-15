@@ -4,7 +4,7 @@ import { api, call, fmtDate } from "@/lib/api";
 import TopBar from "@/components/TopBar";
 import { Panel, btnGhost, btnPrimary } from "@/components/kit";
 import { Switch } from "@/components/ui/switch";
-import { Divergence, Stable, ActionRow } from "@/components/aianalytics/AiAnalyticsParts";
+import { Divergence, Stable, ActionRow, SettingsHistory } from "@/components/aianalytics/AiAnalyticsParts";
 
 const PERIODS = [7, 14, 30, 60, 90];
 
@@ -14,6 +14,11 @@ export default function AiAnalyticsPage() {
   const [days, setDays] = useState(30);
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(null);
+  const [hist, setHist] = useState([]);
+
+  useEffect(() => {
+    api.get("/ai-analytics/settings-history?days=60").then((r) => setHist(r.data.events || [])).catch(() => {});
+  }, []);
 
   useEffect(() => {
     api.get("/ai-analytics").then((r) => { setD(r.data); if (r.data.report?.days) setDays(r.data.report.days); })
@@ -93,6 +98,7 @@ export default function AiAnalyticsPage() {
             </div>
           </Panel>
         )}
+        <SettingsHistory marks={hist} />
       </main>
     </div>
   );

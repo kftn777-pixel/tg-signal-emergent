@@ -101,8 +101,40 @@ async def get_settings(uid: str) -> dict:
     return {**DEFAULT_SETTINGS, **doc}
 
 
+WATCHED_SETTINGS = {"auto_trade", "sequential", "vol_filter", "red_skip", "po_dual", "strategy", "mg_multiplier", "mg_max_steps",
+                    "fixed_amount", "percent", "mg_base", "default_expiry", "priority", "auto_disable_wr", "auto_disable_min",
+                    "max_trades_per_day", "max_daily_loss", "virtual_payout", "signal_tz"}
+CHANNEL_LISTS = ("tg_channels", "yt_channels", "own_channels")
+WATCHED_CHANNEL_KEYS = {"real", "mult", "sequential", "exp_override", "exp_override_s", "entry_delay", "entry_delay_s",
+                        "entry_delay_auto", "blocked_assets", "parse_mode", "priority", "preset_enabled", "mg_own",
+                        "mg_pct", "mg_mult", "snap_guard", "candle_sync", "bot_listen"}
+
+
+def _settings_diff(uid: str, old: dict, fields: dict) -> list:
+    out = []
+    for k, v in fields.items():
+        if k in CHANNEL_LISTS:
+            old_by_id = {str(c.get("id")): c for c in old.get(k, []) if isinstance(c, dict)}
+            for c in (v or []):
+                if not isinstance(c, dict):
+                    continue
+                prev = old_by_id.get(str(c.get("id")), {})
+                for ck in WATCHED_CHANNEL_KEYS:
+                    if ck in c and c.get(ck) != prev.get(ck):
+                        out.append({"user_id": uid, "at": iso(), "scope": "channel", "channel_id": str(c.get("id")),
+                                    "channel": c.get("title") or str(c.get("id")), "key": ck,
+                                    "old": prev.get(ck), "new": c.get(ck)})
+        elif k in WATCHED_SETTINGS and k in old and old[k] != v:
+            out.append({"user_id": uid, "at": iso(), "scope": "setting", "key": k, "old": old[k], "new": v})
+    return out
+
+
 async def update_settings(uid: str, fields: dict) -> None:
+    doc = await db.settings.find_one({"_id": uid})
+    diff = _settings_diff(uid, doc or {}, fields) if doc else []
     await db.settings.update_one({"_id": uid}, {"$set": fields}, upsert=True)
+    if diff:
+        await db.settings_log.insert_many([dict(r) for r in diff])
 
 
 async def get_config() -> dict:

@@ -810,12 +810,18 @@ async def stats(u: dict = Depends(get_current_user)):
             equity.append(pt)
     prows = await db.trades.find({"user_id": uid, "kind": "pocket"}, {"_id": 0}).to_list(5000)
     import delay
+    log_since = iso(now() - timedelta(days=30))
+    marks = []
+    async for e in db.settings_log.find({"user_id": uid, "at": {"$gte": log_since}}, {"_id": 0}).sort("at", 1).limit(100):
+        marks.append({"at": e["at"], "scope": e.get("scope"), "key": e.get("key"), "channel": e.get("channel"),
+                      "old": e.get("old"), "new": e.get("new")})
     ts_rows = await db.trades.find(
         {"user_id": uid, "kind": "virtual", "strategy": "fixed", "status": "closed", "overlap": {"$ne": True}, "opened_at": {"$gte": iso(now() - timedelta(days=30))}},
         {"_id": 0, "result": 1, "opened_at": 1, "closed_at": 1, "channel_id": 1}).to_list(20000)
     po = po_for(uid)
     real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False) or (bool(s.get("po_dual")) and __import__("recon").real_feed_view(uid)["connected"]), "dual": bool(s.get("po_dual")), "delay_s": await engine.demo_delay_average(uid)}
     return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "real_shadow": real_shadow, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
+            "settings_marks": marks,
             "channels": ch_names, "time_stats": chartx.time_stats(ts_rows, s["signal_tz"]),
             "per_channel": chartx.per_channel(vrows, ts_rows, titles, start, list(STRATEGIES), s["signal_tz"])}
 

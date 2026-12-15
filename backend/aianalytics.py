@@ -181,6 +181,50 @@ async def _toggle(uid: str, a: dict, on: bool) -> dict:
     return {**a, "on": on, "toggled_at": iso()}
 
 
+@router.get("/settings-history")
+async def settings_history(days: int = Query(30, ge=1, le=180), u: dict = Depends(get_current_user)):
+    """Log of on/off changes of system and channel settings, each scored against trades made before vs after."""
+    uid = u["user_id"]
+    since = iso(now() - timedelta(days=days))
+    rows = await db.settings_log.find({"user_id": uid, "at": {"$gte": since}}, {"_id": 0}).sort("at", -1).to_list(500)
+    if not rows:
+        return {"events": [], "days": days}
+    # per channel+key: compare closed pocket-trade WR/profit in a window before vs after each change
+    trades = await db.trades.find({"user_id": uid, "kind": "pocket", "status": "closed", "opened_at": {"$gte": since}},
+                                  {"_id": 0, "opened_at": 1, "channel_id": 1, "result": 1, "profit": 1}).to_list(20000)
+    events = []
+    for r in rows:
+        at = _dt(r["at"])
+        cid = str(r.get("channel_id")) if r.get("scope") == "channel" else None
+        sel = [x for x in trades if (cid is None or str(x.get("channel_id")) == cid)]
+        pre = [x for x in sel if at - timedelta(days=3) <= _dt(x["opened_at"]) < at]
+        post = [x for x in sel if at <= _dt(x["opened_at"]) < at + timedelta(days=3)]
+        def sc(lst):
+            if len(lst) < 3:
+                return None
+            w = sum(1 for x in lst if x.get("result") == "win")
+            d = sum(1 for x in lst if x.get("result") in ("win", "loss"))
+            return {"n": len(lst), "wr": round(w / d * 100, 1) if d else None, "profit": round(sum(x.get("profit") or 0 for x in lst), 2)}
+        b, a = sc(pre), sc(post)
+        verdict = None
+        if b and a:
+            d_wr = round(a["wr"] - b["wr"], 1)
+            d_pr = round(a["profit"] - b["profit"], 2)
+            verdict = "up" if d_wr > 3 or (abs(d_wr) <= 3 and d_pr > 0.5) else ("down" if d_wr < -3 or (abs(d_wr) <= 3 and d_pr < -0.5) else "flat")
+            events.append({**r, "before": b, "after": a, "wr_delta": d_wr, "profit_delta": d_pr, "verdict": verdict})
+        else:
+            events.append({**r, "before": b, "after": a, "wr_delta": None, "profit_delta": None, "verdict": None})
+    return {"events": events, "days": days}
+
+
+def _dt(ts: str):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(ts)
+    except (ValueError, TypeError):
+        return None
+
+
 @router.get("")
 async def get_report(u: dict = Depends(get_current_user)):
     d = await db.ai_analytics.find_one({"_id": u["user_id"]}, {"_id": 0})

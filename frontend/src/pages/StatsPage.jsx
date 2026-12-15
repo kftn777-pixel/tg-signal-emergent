@@ -48,15 +48,22 @@ function ChannelList({ rows, sel, setSel }) {
   );
 }
 
-function Daily({ d }) {
+function Daily({ d, marks }) {
+  const fmtMark = (m) => `${m.scope === "channel" ? `канал ${m.channel}` : "система"}: ${m.key} ${m.old}→${m.new}`;
   return (
     <Panel testId="stats-daily" title="Кривая прибыли и винрейт по дням">
-      <Explain>Линия — накопленный результат виртуальной фиксированной ставки (включая перекрытия). Столбики — винрейт за день: зелёный ≥ 60%, жёлтый 50–60%, красный ниже 50%.</Explain>
+      <Explain>Линия — накопленный результат виртуальной фиксированной ставки (включая перекрытия). Столбики — винрейт за день: зелёный ≥ 60%, жёлтый 50–60%, красный ниже 50%. Вертикальные линии — включения/выключения настроек: наведите, чтобы увидеть какую.</Explain>
       <div className="h-48"><ResponsiveContainer><AreaChart data={[{ date: "старт", cum: 0 }, ...d.daily]}>
         <CartesianGrid stroke="#18181b" /><XAxis dataKey="date" tick={{ fontSize: 10, fill: "#71717a" }} /><YAxis tick={{ fontSize: 10, fill: "#71717a" }} />
         <Tooltip {...tip} /><ReferenceLine y={0} stroke="#3f3f46" />
+        {(marks || []).map((m, i) => <ReferenceLine key={i} x={m.date} stroke="#F5A623" strokeDasharray="4 3" label={{ value: "⚙", fill: "#F5A623", fontSize: 11, position: "top" }} />)}
         <Area type="monotone" dataKey="cum" name="Итого" stroke={(d.daily.at(-1)?.cum ?? 0) >= 0 ? G : R} fill={(d.daily.at(-1)?.cum ?? 0) >= 0 ? G : R} fillOpacity={0.12} />
       </AreaChart></ResponsiveContainer></div>
+      {(marks || []).length > 0 && (
+        <div className="text-[10px] text-zinc-500 mt-1" data-testid="stats-marks-legend">
+          ⚙ изменения настроек за период: {marks.slice(-6).map((m, i) => <span key={i} className="mr-2" title={fmtMark(m)}>{fmtMark(m)}</span>)}
+        </div>
+      )}
       <div className="h-28"><ResponsiveContainer><BarChart data={d.daily}>
         <XAxis dataKey="date" hide /><YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#71717a" }} /><Tooltip {...tip} /><ReferenceLine y={50} stroke="#3f3f46" strokeDasharray="3 3" />
         <Bar dataKey="wr" name="WR %" minPointSize={3}>{d.daily.map((x, i) => <Cell key={i} fill={wrColor(x.wr)} />)}</Bar>
@@ -179,6 +186,8 @@ export default function StatsPage() {
   useEffect(() => { api.get(`/stats/overview?days=${days}`).then((r) => { setRows(r.data); setSel((s) => s ?? r.data[0]?.id ?? null); }).catch(() => {}); }, [days]);
   const [tick, setTick] = useState(0);
   useEffect(() => { if (sel != null) api.get(`/stats/detail?channel_id=${encodeURIComponent(sel)}&days=${days}`).then((r) => setD(r.data)).catch(() => {}); }, [sel, days, tick]);
+  const [marks, setMarks] = useState([]);
+  useEffect(() => { api.get("/stats").then((r) => setMarks(r.data.settings_marks || [])).catch(() => {}); }, [tick]);
   const m = d?.summary;
   return (
     <div className="w-full min-h-screen bg-zinc-950 p-4 lg:p-6 text-zinc-100">
@@ -201,7 +210,7 @@ export default function StatsPage() {
           )}
           {d && (
             <>
-              <Daily d={d} />
+              <Daily d={d} marks={marks.filter((m) => m.scope && d?.daily?.some((x) => x.date && m.at && m.at.slice(0, 10) === x.date))} />
               {d.checks && <CandleHistory d={d} onRun={() => setTimeout(() => setTick((x) => x + 1), 1500)} />}
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4"><Hours d={d} /><Pairs d={d} /></div>
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4"><Series d={d} /><Accuracy d={d} /></div>

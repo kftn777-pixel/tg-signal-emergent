@@ -1,5 +1,6 @@
-import { GitCompare, TrendingUp, Lightbulb } from "lucide-react";
+import { GitCompare, TrendingUp, Lightbulb, History } from "lucide-react";
 import { Panel } from "@/components/kit";
+import { fmtDate } from "@/lib/api";
 import { Switch } from "@/components/ui/switch";
 
 const RES = { win: "плюс", loss: "минус", draw: "ничья" };
@@ -68,7 +69,7 @@ export function Divergence({ r }) {
         <div className="mt-3">
           <div className="label-x mb-1">Почему сделки не открылись у брокера</div>
           {st.not_opened.map((x) => (
-            <div key={x.reason} className="flex justify-between gap-2 text-[11px] font-mono text-zinc-400"><span className="truncate">{x.reason}</span><span>{x.n}</span></div>
+            <div key={x.reason} className="flex justify-between gap-2 text-[11px] font-mono text-zinc-400"><span className="truncate">{x.reason}</span>{x.n}</div>
           ))}
         </div>
       )}
@@ -102,6 +103,47 @@ export function Stable({ r }) {
                 <td className="px-2 text-zinc-400">{c.max_dd}$</td><td className="px-2">{c.real_on === false ? <span className="text-zinc-500">выкл</span> : <span className="text-[#00E676]">вкл</span>}</td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+const KEY_RU = { real: "реальные ставки", mult: "множитель ставки", sequential: "последовательный приём", exp_override: "своя экспирация", exp_override_s: "экспирация (сек)", entry_delay: "задержка входа", entry_delay_s: "задержка входа (сек)", entry_delay_auto: "авто-задержка", blocked_assets: "блокировка пары", parse_mode: "режим распознавания", priority: "приоритет входа", preset_enabled: "профиль настроек", mg_own: "свой мартингейл", mg_pct: "мартингейл %", mg_mult: "множитель мартингейла", snap_guard: "снимок графика", candle_sync: "сверка свечей", bot_listen: "дубль ботом", auto_trade: "автоторговля", vol_filter: "фильтр волатильности", red_skip: "пропуск красной зоны", po_dual: "DEMO+REAL одновременно", strategy: "стратегия", mg_multiplier: "множитель мартингейла", mg_max_steps: "шагов мартингейла", fixed_amount: "фикс. ставка", percent: "% от баланса", mg_base: "база мартингейла", default_expiry: "экспирация по умолчанию", auto_disable_wr: "авто-отключение WR", auto_disable_min: "авто-отключение (сделок)", max_trades_per_day: "лимит сделок в день", max_daily_loss: "лимит убытка в день", virtual_payout: "выплата (виртуал)", signal_tz: "часовой пояс" };
+const VERDICT = { up: ["▲", "text-[#00E676]"], down: ["▼", "text-[#FF3B30]"], flat: ["→", "text-zinc-400"] };
+const val = (v) => (v === true ? "вкл" : v === false ? "выкл" : v == null ? "—" : String(v));
+
+export function SettingsHistory({ marks }) {
+  return (
+    <Panel testId="ai-settings-history" title="История включений и выключений настроек" icon={History}>
+      <p className="text-[11px] text-zinc-400 leading-snug mb-2">Каждое изменение настроек системы и каналов сравнивается с результатом сделок за 3 дня до и 3 дня после изменения: стрелка — объективная оценка влияния (винрейт и прибыль).</p>
+      <div className="-mx-3 -mb-3 overflow-x-auto">
+        <table className="w-full text-[11px] font-mono">
+          <thead className="text-zinc-500 text-left">
+            <tr className="border-b border-zinc-800">
+              <th className="px-3 py-1.5 font-normal">Когда</th><th className="px-2 font-normal">Настройка</th><th className="px-2 font-normal">Где</th>
+              <th className="px-2 font-normal">Было</th><th className="px-2 font-normal">Стало</th>
+              <th className="px-2 font-normal">WR до → после</th><th className="px-2 font-normal">Прибыль до → после</th><th className="px-2 font-normal">Влияние</th>
+            </tr>
+          </thead>
+          <tbody className="tabular-nums">
+            {(marks || []).length === 0 && <tr><td colSpan={8} className="px-3 py-3 text-zinc-500">[ ИЗМЕНЕНИЙ НАСТРОЕК ПОКА НЕ БЫЛО — ИЗМЕНЕНИЯ ФИКСИРУЮТСЯ С ЭТОЙ ВЕРСИИ ]</td></tr>}
+            {(marks || []).map((e, i) => {
+              const [ar, cls] = VERDICT[e.verdict] || ["?", "text-zinc-600"];
+              return (
+                <tr key={i} data-testid={`ai-sethist-${i}`} className="border-b border-zinc-900 hover:bg-zinc-900/60 transition-colors">
+                  <td className="px-3 py-1.5 whitespace-nowrap text-zinc-400">{fmtDate(e.at)}</td>
+                  <td className="px-2 text-zinc-200 whitespace-nowrap">{KEY_RU[e.key] || e.key}</td>
+                  <td className="px-2 max-w-[160px] truncate text-zinc-400">{e.scope === "channel" ? (e.channel || "канал") : "система"}</td>
+                  <td className="px-2 text-zinc-500">{val(e.old)}</td>
+                  <td className="px-2 text-zinc-100">{val(e.new)}</td>
+                  <td className="px-2">{e.wr_delta == null ? <span className="text-zinc-600">мало сделок</span> : <>{pc(e.before?.wr)} → <span className={tone(e.wr_delta)}>{pc(e.after?.wr)}</span></>}</td>
+                  <td className="px-2">{e.profit_delta == null ? <span className="text-zinc-600">—</span> : <>{money(e.before?.profit)} → <span className={tone(e.profit_delta)}>{money(e.after?.profit)}</span></>}</td>
+                  <td className={`px-2 font-bold ${cls}`}>{ar}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
