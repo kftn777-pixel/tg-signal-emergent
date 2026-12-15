@@ -3,7 +3,7 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Too
 import { api } from "@/lib/api";
 import VolBars from "@/components/VolBars";
 import PayoutBars from "@/components/special/PayoutBars";
-import { shadeAreas, TimeStrip, yDomain } from "@/components/chart/TimeShade";
+import { SessionLegend, sessionAreas, shadeAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 const BASE = { copy: ["Копия", "#00E676"], reverse: ["Разворот (вирт.)", "#38BDF8"], auto: ["Авто по задержке", "#FACC15"], ai: ["ИИ-торговля", "#C084FC"], trader: ["Трейдер (цены PO)", "#F472B6"], v2: ["Виртуал 2 (только зелёное)", "#A3E635"] };
 const BAL = { bal_demo: ["Баланс PO DEMO (изм.)", "#FFFFFF"], bal_real: ["Баланс PO REAL (изм.)", "#FB923C"] };
@@ -67,8 +67,9 @@ export default function ProjectChart({ pid, tick }) {
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={eq} syncId="special">
               <CartesianGrid stroke="#27272a" strokeDasharray="2 4" />
-              <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} />
+              <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} tickFormatter={(n) => terminalTick(eq, d?.time_stats?.tz, n)} />
               <YAxis stroke="#71717a" fontSize={10} tickLine={false} domain={dom} width={50} allowDataOverflow />
+              {sessionAreas(eq, d?.time_stats?.tz, dom)}
               {shadeAreas(eq, d?.time_stats, dom)}
               <ReferenceLine y={0} stroke="#52525b" />
               <Tooltip contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
@@ -81,6 +82,7 @@ export default function ProjectChart({ pid, tick }) {
         )}
       </div>
       {eq.length > 1 && <TimeStrip ts={d?.time_stats} />}
+      {eq.length > 1 && <SessionLegend tz={d?.time_stats?.tz} />}
       {eq.length > 1 && <VolBars data={eq} summary={d?.vol_link} />}
       <PayoutBars p={d?.payout} slot={slot} setSlot={setSlot} />
     </div>

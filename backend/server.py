@@ -824,6 +824,9 @@ async def stats(u: dict = Depends(get_current_user)):
                     equity[-1].update(m["pre"])
                 carry = m["vals"]
             pt = {"n": len(equity), "time": r["closed_at"], **chartx.tags(r, tz), **cur, **carry, **vbar["by_id"].get(r["id"], {})}
+            if r.get("vol"):
+                vol_key = "vol_otc" if str(r.get("asset") or "").lower().endswith("_otc") else "vol_market"
+                pt[vol_key] = round(float(r["vol"].get("bbw") or 0), 5)
             cc = r.get("candle_check") or {}
             if r["strategy"] == "fixed" and cc.get("res"):
                 pt["chk"] = "ok" if cc.get("agree") else "bad"

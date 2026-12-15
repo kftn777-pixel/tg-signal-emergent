@@ -2,6 +2,13 @@ import { ReferenceArea } from "recharts";
 
 export const CH_COLORS = ["#22D3EE", "#F472B6", "#FACC15", "#4ADE80", "#FB923C", "#C084FC", "#94A3B8"];
 
+export const MARKET_SESSIONS = [
+  { id: "sydney", name: "Сидней", open: 22, close: 7, color: "#38BDF8" },
+  { id: "tokyo", name: "Токио", open: 0, close: 9, color: "#4ADE80" },
+  { id: "london", name: "Лондон", open: 8, close: 17, color: "#FACC15" },
+  { id: "new-york", name: "Нью-Йорк", open: 13, close: 22, color: "#FB923C" },
+];
+
 const score = (c, overall) => (c && c.n >= 8 && overall != null ? Math.max(-1, Math.min(1, (c.wr - overall) / 20)) : null);
 const color = (sc) => (sc == null ? "transparent" : sc > 0 ? "#00E676" : "#FF3B30");
 const alpha = (sc) => (sc == null ? 0 : 0.04 + 0.26 * Math.abs(sc));
@@ -38,6 +45,49 @@ function Cell({ label, c, overall, testId }) {
       className="flex-1 min-w-0 text-center text-[9px] font-mono py-0.5 border border-zinc-900 text-zinc-200"
       style={{ background: sc == null ? "transparent" : `${color(sc)}${Math.round(alpha(sc) * 2.4 * 255).toString(16).padStart(2, "0")}` }}>
       {label}
+    </div>
+  );
+}
+
+const hourAt = (iso) => new Date(iso).getUTCHours();
+
+const isInSession = (hour, session) => session.open < session.close
+  ? hour >= session.open && hour < session.close
+  : hour >= session.open || hour < session.close;
+
+export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"]) {
+  if (!eq?.length) return [];
+  const out = [];
+  MARKET_SESSIONS.forEach((session) => {
+    for (let i = 0; i < eq.length; i += 1) {
+      if (!eq[i]?.time || !isInSession(hourAt(eq[i].time), session)) continue;
+      let j = i;
+      while (j + 1 < eq.length && eq[j + 1]?.time && isInSession(hourAt(eq[j + 1].time), session)) j += 1;
+      out.push(<ReferenceArea key={`${session.id}-${i}`} x1={eq[i].n} x2={eq[j].n === eq[i].n ? eq[j].n + 0.9 : eq[j].n} y1={y0} y2={y1} fill={session.color} fillOpacity={0.045} stroke="none" ifOverflow="hidden" />);
+      i = j;
+    }
+  });
+  return out;
+}
+
+export function terminalTick(eq, tz, n) {
+  const point = eq?.find((x) => x.n === Number(n));
+  if (!point?.time) return n;
+  return new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(point.time));
+}
+
+function terminalSessionHours(session, tz) {
+  const base = new Date("2026-01-05T00:00:00Z");
+  const at = (hour) => new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(base.getTime() + hour * 3600000));
+  const utc = `${String(session.open).padStart(2, "0")}:00–${String(session.close).padStart(2, "0")}:00 UTC`;
+  return `${utc} · ${at(session.open)}–${at(session.close)} терминал`;
+}
+
+export function SessionLegend({ tz }) {
+  return (
+    <div data-testid="market-sessions" className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-[10px] font-mono text-zinc-500">
+      {MARKET_SESSIONS.map((session) => <span key={session.id} style={{ color: session.color }}>■ {session.name}: {terminalSessionHours(session, tz)}</span>)}
+      <span className="text-zinc-600">Время открытия/закрытия рассчитано в часовом поясе терминала</span>
     </div>
   );
 }

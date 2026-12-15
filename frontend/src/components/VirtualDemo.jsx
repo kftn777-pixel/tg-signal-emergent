@@ -8,7 +8,7 @@ import VolBars from "@/components/VolBars";
 import ChannelCharts from "@/components/chart/ChannelCharts";
 import { useState } from "react";
 import { Switch } from "@/components/ui/switch";
-import { CH_COLORS, endLabel, shadeAreas, TimeStrip, yDomain } from "@/components/chart/TimeShade";
+import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 const chkDot = ({ cx, cy, payload, index }) => (payload.chk
   ? <circle key={index} cx={cx} cy={cy} r={2.6} fill={payload.chk === "ok" ? "#00E676" : "#FF3B30"} stroke="#09090b" strokeWidth={0.6} />
@@ -95,21 +95,25 @@ export default function VirtualDemo({ stats, refresh }) {
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={eq} syncId="equity">
             <CartesianGrid stroke="#27272a" strokeDasharray="2 4" />
-            <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} />
-            <YAxis stroke="#71717a" fontSize={10} tickLine={false} domain={dom} width={50} allowDataOverflow />
+            <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} tickFormatter={(n) => terminalTick(eq, stats?.time_stats?.tz, n)} />
+            <YAxis yAxisId="balance" stroke="#71717a" fontSize={10} tickLine={false} domain={dom} width={50} allowDataOverflow />
+            <YAxis yAxisId="vol" orientation="right" stroke="#52525b" fontSize={9} tickLine={false} width={34} tickFormatter={(v) => `${Number(v).toFixed(1)}`} />
+            {sessionAreas(eq, stats?.time_stats?.tz, dom)}
             {shade && shadeAreas(eq, stats?.time_stats, dom)}
             <Tooltip
               contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
-              formatter={(v, name) => [`$${fmt(v)}`, names[name] || name]}
-              labelFormatter={(l) => `Сделка #${l}`}
+              formatter={(v, name) => [name === "vol_otc" || name === "vol_market" ? `${fmt(v, 3)}%` : `${fmt(v)}`, name === "vol_otc" ? "Волатильность OTC" : name === "vol_market" ? "Волатильность не-OTC" : names[name] || name]}
+              labelFormatter={(l) => `Терминал: ${terminalTick(eq, stats?.time_stats?.tz, l)} · сделка #${l}`}
             />
             {Object.keys(STRATEGY_LABELS).map((k) => (
-              <Line key={k} type="stepAfter" dataKey={k} stroke={STRATEGY_COLORS[k]} dot={k === "fixed" ? chkDot : false} strokeWidth={1.5} isAnimationActive={false} />
+              <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={STRATEGY_COLORS[k]} dot={k === "fixed" ? chkDot : false} strokeWidth={1.5} isAnimationActive={false} />
             ))}
             {chs.map(([k, n], i) => (
-              <Line key={k} type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false}
+              <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false}
                 label={endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length])} />
             ))}
+            <Line yAxisId="vol" type="monotone" dataKey="vol_otc" name="vol_otc" stroke="#22D3EE" strokeWidth={1} strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
+            <Line yAxisId="vol" type="monotone" dataKey="vol_market" name="vol_market" stroke="#A1A1AA" strokeWidth={1} strokeDasharray="3 2" strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -119,6 +123,8 @@ export default function VirtualDemo({ stats, refresh }) {
         </div>
       )}
       {shade && <TimeStrip ts={stats?.time_stats} />}
+      <SessionLegend tz={stats?.time_stats?.tz} />
+      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-cyan-400">— волатильность OTC</span><span className="text-zinc-400">- - волатильность не-OTC</span></div>
       <VolBars data={eq} summary={stats?.vol_link} />
       <ChannelCharts list={stats?.per_channel} start={start} shade={shade} />
     </Panel>

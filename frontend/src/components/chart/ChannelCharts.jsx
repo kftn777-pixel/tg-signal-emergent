@@ -1,6 +1,6 @@
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { fmt, STRATEGY_COLORS, STRATEGY_LABELS } from "@/lib/api";
-import { shadeAreas, TimeStrip, yDomain } from "@/components/chart/TimeShade";
+import { SessionLegend, sessionAreas, shadeAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 const KEYS = Object.keys(STRATEGY_LABELS);
 
@@ -22,8 +22,9 @@ function ChannelChart({ c, idx, start, shade }) {
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={eq}>
             <CartesianGrid stroke="#27272a" strokeDasharray="2 4" />
-            <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} />
+            <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} tickFormatter={(n) => terminalTick(eq, c.time_stats?.tz, n)} />
             <YAxis stroke="#71717a" fontSize={10} tickLine={false} domain={dom} width={50} allowDataOverflow />
+            {sessionAreas(eq, c.time_stats?.tz, dom)}
             {shade && shadeAreas(eq, c.time_stats, dom)}
             <ReferenceLine y={start} stroke="#52525b" />
             <Tooltip contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
@@ -33,6 +34,7 @@ function ChannelChart({ c, idx, start, shade }) {
         </ResponsiveContainer>
       </div>
       {shade && <TimeStrip ts={c.time_stats} prefix={`channel-${idx}-time`} />}
+      <SessionLegend tz={c.time_stats?.tz} />
     </div>
   );
 }
