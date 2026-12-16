@@ -874,11 +874,12 @@ async def stats(u: dict = Depends(get_current_user)):
     real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False) or (bool(s.get("po_dual")) and __import__("recon").real_feed_view(uid)["connected"]), "dual": bool(s.get("po_dual")), "delay_s": await engine.demo_delay_average(uid)}
     import volatility
     otc_now = await volatility.current_otc(uid)
+    otc_plot = otc_now or await volatility.latest_otc_volatility(uid)
     market_now = await volatility.current_market(uid)
-    if otc_now or market_now:
+    if otc_plot or market_now:
         live = {"n": len(equity), "time": iso(), **cur, **carry}
-        if otc_now and otc_now.get("bbw") is not None:
-            live["vol_otc"] = round(float(otc_now["bbw"]), 5)
+        if otc_plot and otc_plot.get("bbw") is not None:
+            live["vol_otc"] = round(float(otc_plot["bbw"]), 5)
         if market_now and market_now.get("bbw") is not None:
             live["vol_market"] = round(float(market_now["bbw"]), 5)
         equity.append(live)

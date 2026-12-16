@@ -80,6 +80,17 @@ async def current_otc(uid: str):
     return result
 
 
+async def latest_otc_volatility(uid: str):
+    """Last saved OTC value for keeping the chart visible without a live broker feed."""
+    rows = await db.trades.find(
+        {"user_id": uid, "status": "closed", "vol": {"$ne": None}, "asset": {"$regex": "_otc$"}},
+        {"_id": 0, "asset": 1, "vol": 1, "closed_at": 1},
+    ).sort("closed_at", -1).limit(1).to_list(1)
+    if not rows or not rows[0].get("vol"):
+        return None
+    return {**rows[0]["vol"], "asset": rows[0].get("asset"), "at": rows[0].get("closed_at"), "stale": True}
+
+
 async def current_market(uid: str):
     """Current non-OTC volatility used to keep the dashboard line live during trade pauses."""
     from hub import po_for
