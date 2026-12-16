@@ -80,14 +80,21 @@ async def current_otc(uid: str):
     return result
 
 
-async def otc_stop_reason(uid: str, settings: dict):
-    if not settings.get("vol_stop_otc") or not settings.get("vol_stop_otc_level"):
+async def otc_over_level(uid: str, settings: dict):
+    """Current OTC market volatility at/above the manually set level (regardless of the stop toggle)."""
+    if not settings.get("vol_stop_otc_level"):
         return None
     vol = await current_otc(uid)
     value = (vol or {}).get("bbw")
     if value is None or value < float(settings["vol_stop_otc_level"]):
         return None
     return {"vol": vol, "value": value, "level": float(settings["vol_stop_otc_level"])}
+
+
+async def otc_stop_reason(uid: str, settings: dict):
+    if not settings.get("vol_stop_otc"):
+        return None
+    return await otc_over_level(uid, settings)
 
 
 def _wr(rows):
