@@ -26,6 +26,10 @@ def mgr(uid: str, aid: str) -> PocketManager:
     return m
 
 
+def connected_managers(uid: str) -> list[PocketManager]:
+    return [m for (owner, _), m in _mgr.items() if owner == uid and m.connected]
+
+
 def route(s: dict, channel_id) -> Optional[dict]:
     cid = str(channel_id)
     return next((a for a in s.get("po_accounts", []) if a.get("ssid") and cid in a.get("channels", [])), None)

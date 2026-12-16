@@ -45,7 +45,8 @@ async def _yahoo_candles(asset: str):
 
 async def indicators(po, po_asset: str, asset: str):
     """Bollinger width (20,2) and ATR(14) in % of price on 1-minute candles."""
-    hit = _ind_cache.get(po_asset)
+    cache_key = (id(po.client) if po.connected else "offline", po_asset)
+    hit = _ind_cache.get(cache_key)
     if hit and time.time() - hit[0] < 30:
         return hit[1]
     res = None
@@ -59,8 +60,19 @@ async def indicators(po, po_asset: str, asset: str):
                 break
         except Exception as e:
             log.warning("candles %s %s: %s", src, po_asset, e)
-    _ind_cache[po_asset] = (time.time(), res)
+    _ind_cache[cache_key] = (time.time(), res)
     return res
+
+
+def _po_sources(uid: str) -> list:
+    from hub import po_for
+    sources = [po_for(uid)]
+    try:
+        from poaccounts import connected_managers
+        sources.extend(connected_managers(uid))
+    except ImportError:
+        pass
+    return list(dict.fromkeys(sources))
 
 
 async def current_otc(uid: str):
@@ -68,13 +80,14 @@ async def current_otc(uid: str):
     hit = _otc_cache.get(uid)
     if hit and time.time() - hit[0] < 30:
         return hit[1]
-    from hub import po_for
-    po = po_for(uid)
     result = None
-    for po_asset, asset in OTC_REFERENCE_ASSETS:
-        result = await indicators(po, po_asset, asset)
+    for po in _po_sources(uid):
+        for po_asset, asset in OTC_REFERENCE_ASSETS:
+            result = await indicators(po, po_asset, asset)
+            if result:
+                result = {**result, "asset": po_asset, "account": po.account, "is_demo": po.is_demo}
+                break
         if result:
-            result = {**result, "asset": po_asset}
             break
     _otc_cache[uid] = (time.time(), result)
     return result
@@ -93,8 +106,8 @@ async def latest_otc_volatility(uid: str):
 
 async def current_market(uid: str):
     """Current non-OTC volatility used to keep the dashboard line live during trade pauses."""
-    from hub import po_for
-    po = po_for(uid)
+    sources = _po_sources(uid)
+    po = next((m for m in sources if m.connected), sources[0])
     values = await asyncio.gather(*(indicators(po, asset, asset) for _, asset in OTC_REFERENCE_ASSETS))
     values = [v for v in values if v]
     if not values:
