@@ -14,6 +14,8 @@ router = APIRouter(prefix="/api")
 MIN_TRADES = 50
 _ind_cache: dict = {}
 _thr_cache: dict = {}
+_otc_cache: dict = {}
+OTC_REFERENCE_ASSETS = (("EURUSD_otc", "EURUSD"), ("GBPUSD_otc", "GBPUSD"), ("USDJPY_otc", "USDJPY"))
 
 
 def compute(closes: list, highs: list, lows: list) -> dict:
@@ -58,6 +60,33 @@ async def indicators(po, po_asset: str, asset: str):
             log.warning("candles %s %s: %s", src, po_asset, e)
     _ind_cache[po_asset] = (time.time(), res)
     return res
+
+
+async def current_otc(uid: str):
+    """Current OTC volatility used by the global stop and the dashboard indicators."""
+    hit = _otc_cache.get(uid)
+    if hit and time.time() - hit[0] < 30:
+        return hit[1]
+    from hub import po_for
+    po = po_for(uid)
+    result = None
+    for po_asset, asset in OTC_REFERENCE_ASSETS:
+        result = await indicators(po, po_asset, asset)
+        if result:
+            result = {**result, "asset": po_asset}
+            break
+    _otc_cache[uid] = (time.time(), result)
+    return result
+
+
+async def otc_stop_reason(uid: str, settings: dict):
+    if not settings.get("vol_stop_otc") or not settings.get("vol_stop_otc_level"):
+        return None
+    vol = await current_otc(uid)
+    value = (vol or {}).get("bbw")
+    if value is None or value < float(settings["vol_stop_otc_level"]):
+        return None
+    return {"vol": vol, "value": value, "level": float(settings["vol_stop_otc_level"])}
 
 
 def _wr(rows):

@@ -359,6 +359,13 @@ async def copy_trade(uid: str, p: dict, t: dict, captured: float, tr_bal) -> Non
            "trader_amount": t.get("amount"), "trader_balance": tr_bal, "status": "open", "result": None, "profit": None,
            "opened_at": iso(), "closed_at": None, "error": None, **({"chart": t["chart"]} if t.get("chart") else {}),
            **({"ahead": True} if t.get("ahead") else {})}
+    otc_stop = await volatility.otc_stop_reason(uid, settings)
+    if otc_stop:
+        ov = otc_stop["vol"] or {}
+        rec.update(status="skipped", skip_reason="otc_volatility", closed_at=iso(),
+                   error=f"Стоп по волатильности OTC ({ov.get('asset', 'OTC')}): σ {otc_stop['value']:.3f} ≥ порога {otc_stop['level']:.3f}")
+        await db.trades.insert_one(dict(rec))
+        return
     z_gate = None
     if p.get("zone_auto") and p.get("zone_real") and not s_gate:
         zn = await zone_now(uid, p["id"])

@@ -222,16 +222,20 @@ async def volatility_otc_level(u: dict = Depends(get_current_user)):
     uid = uid_of(u)
     rows = await db.trades.find({"user_id": uid, "kind": "virtual", "status": "closed", "vol": {"$ne": None},
                                  "asset": {"$regex": "_otc$"}, "opened_at": {"$gte": iso(now() - timedelta(days=30))}},
-                                {"_id": 0, "vol.bbw": 1, "result": 1}).sort("opened_at", 1).to_list(20000)
+                                {"_id": 0, "vol": 1, "result": 1}).sort("opened_at", 1).to_list(20000)
     vals = sorted(r["vol"]["bbw"] for r in rows if (r.get("vol") or {}).get("bbw"))
     if len(vals) < 20:
         return {"level": None, "n": len(vals), "reason": "Мало данных: нужно хотя бы 20 сделок по OTC-парам за 30 дней"}
+    import volatility
     from statistics import median
-    lvl = round(vals[int(0.9 * (len(vals) - 1))], 3)
+    learned = volatility.learn(rows)
+    learned_thr = learned.get("threshold") or {}
+    lvl = round(learned_thr["value"], 3) if learned_thr.get("indicator") == "bbw" else round(vals[int(0.9 * (len(vals) - 1))], 3)
+    basis = "history_loss" if learned_thr.get("indicator") == "bbw" else "p90"
     above = [r for r in rows if (r.get("vol") or {}).get("bbw") is not None and r["vol"]["bbw"] >= lvl]
     below = [r for r in rows if (r.get("vol") or {}).get("bbw") is not None and r["vol"]["bbw"] < lvl]
     wr = lambda rs: round(sum(r["result"] == "win" for r in rs) / len(rs) * 100, 1) if rs else None
-    return {"level": lvl, "n": len(vals), "median": round(median(vals), 3), "p90": lvl,
+    return {"level": lvl, "n": len(vals), "median": round(median(vals), 3), "p90": round(vals[int(0.9 * (len(vals) - 1))], 3), "basis": basis,
             "wr_above": wr(above), "wr_below": wr(below),
             "share_above": round(len(above) / len(vals) * 100, 1)}
 
@@ -867,7 +871,10 @@ async def stats(u: dict = Depends(get_current_user)):
         {"_id": 0, "result": 1, "opened_at": 1, "closed_at": 1, "channel_id": 1}).to_list(20000)
     po = po_for(uid)
     real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False) or (bool(s.get("po_dual")) and __import__("recon").real_feed_view(uid)["connected"]), "dual": bool(s.get("po_dual")), "delay_s": await engine.demo_delay_average(uid)}
+    import volatility
+    otc_now = await volatility.current_otc(uid)
     return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "real_shadow": real_shadow, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
+            "otc_volatility": otc_now,
             "settings_marks": marks,
             "channels": ch_names, "time_stats": chartx.time_stats(ts_rows, s["signal_tz"]),
             "per_channel": chartx.per_channel(vrows, ts_rows, titles, start, list(STRATEGIES), s["signal_tz"])}

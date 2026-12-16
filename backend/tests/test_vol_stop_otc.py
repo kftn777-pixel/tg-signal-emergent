@@ -132,35 +132,53 @@ def test_stop_on_no_level():
 
 
 # --- vol missing (no candles) → fail-open, trade allowed
-def test_no_vol_data():
+def test_no_vol_data(monkeypatch):
+    async def current(uid):
+        return None
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": 1.0}
     assert run(engine.otc_stop_block("u1", mkctx(None), {"po_asset": "EURUSD_otc"}, s)) is None
 
 
-def test_no_bbw_key():
+def test_no_bbw_key(monkeypatch):
+    async def current(uid):
+        return {"atr": 0.1}
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": 1.0}
     assert run(engine.otc_stop_block("u1", mkctx({"atr": 0.1}), {"po_asset": "EURUSD_otc"}, s)) is None
 
 
 # --- below threshold → allowed, above → blocked with a readable reason
-def test_below_threshold():
+def test_below_threshold(monkeypatch):
+    async def current(uid):
+        return {"asset": "EURUSD_otc", "bbw": 1.2}
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": 1.5}
     assert run(engine.otc_stop_block("u1", mkctx({"bbw": 1.2}), {"po_asset": "EURUSD_otc"}, s)) is None
 
 
-def test_above_threshold_blocks():
+def test_above_threshold_blocks(monkeypatch):
+    async def current(uid):
+        return {"asset": "EURUSD_otc", "bbw": 2.0}
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": 1.5}
     r = run(engine.otc_stop_block("u1", mkctx({"bbw": 2.0}), {"po_asset": "EURUSD_otc"}, s))
     assert r and "Стоп по волатильности OTC" in r and "2.000" in r and "1.500" in r
 
 
 # --- applies to OTC and non-OTC alike (global stop) and string level from the UI
-def test_non_otc_asset_also_stopped():
+def test_non_otc_asset_also_stopped(monkeypatch):
+    async def current(uid):
+        return {"asset": "EURUSD_otc", "bbw": 0.9}
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": "0.8"}
-    assert run(engine.otc_stop_block("u1", mkctx({"bbw": 0.9}), {"po_asset": "EURUSD"}, s))
+    assert run(engine.otc_stop_block("u1", mkctx({"bbw": 0.1}), {"po_asset": "EURUSD"}, s))
 
 
-def test_string_level_parsed():
+def test_string_level_parsed(monkeypatch):
+    async def current(uid):
+        return {"asset": "EURUSD_otc", "bbw": 0.4}
+    monkeypatch.setattr(engine.volatility, "current_otc", current)
     s = {"vol_stop_otc": True, "vol_stop_otc_level": "0.5"}
     assert run(engine.otc_stop_block("u1", mkctx({"bbw": 0.4}), {"po_asset": "EURUSD_otc"}, s)) is None
 

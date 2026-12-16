@@ -940,19 +940,13 @@ def expiry_override(ch):
 
 async def otc_stop_block(uid: str, ctx: dict, p: dict, s: dict) -> str | None:
     """Global OTC-volatility stop: when the OTC line on the main chart crosses the level, all trading pauses."""
-    if not s.get("vol_stop_otc"):
+    stop = await volatility.otc_stop_reason(uid, s)
+    if not stop:
         return None
-    lvl = s.get("vol_stop_otc_level")
-    if not lvl:
-        return None
-    vol = await _vol_until(ctx, p)
-    v = (vol or {}).get("bbw")
-    if v is None:
-        return None
-    ctx["vol"] = vol
-    if v < float(lvl):
-        return None
-    return f"Стоп по волатильности OTC: σ {v:.3f} ≥ порога {float(lvl):.3f} — сделка не открыта (ни демо, ни реал)"
+    vol = stop["vol"] or {}
+    ctx["otc_vol"] = vol
+    asset = vol.get("asset", "OTC")
+    return f"Стоп по волатильности OTC ({asset}): σ {stop['value']:.3f} ≥ порога {stop['level']:.3f} — сделка не открыта (ни демо, ни реал)"
 
 
 async def execute(uid: str, sig_id: str, p: dict, ch) -> None:

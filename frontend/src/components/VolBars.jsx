@@ -30,7 +30,7 @@ function Summary({ s }) {
   );
 }
 
-export default function VolBars({ data, summary }) {
+export default function VolBars({ data, summary, otcStop }) {
   return (
     <div data-testid="vol-bars" className="border border-t-0 border-zinc-800 p-2">
       <div className="flex justify-between text-[10px] text-zinc-500 mb-1">
@@ -51,6 +51,11 @@ export default function VolBars({ data, summary }) {
         </ResponsiveContainer>
       </div>
       <Summary s={summary} />
+      {otcStop?.enabled && (
+        <div data-testid="otc-stop-bars-status" className={`mt-1 text-[10px] font-mono ${otcStop.current != null && otcStop.level != null && otcStop.current >= otcStop.level ? "text-[#FF3B30]" : "text-zinc-400"}`}>
+          Глобальный стоп OTC: сейчас σ {otcStop.current != null ? otcStop.current.toFixed(3) : "—"} · порог σ {otcStop.level != null ? otcStop.level.toFixed(3) : "—"} · {otcStop.current != null && otcStop.level != null && otcStop.current >= otcStop.level ? "все сделки остановлены" : "торговля разрешена"}
+        </div>
+      )}
     </div>
   );
 }

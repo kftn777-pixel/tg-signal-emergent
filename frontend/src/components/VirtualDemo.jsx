@@ -78,8 +78,10 @@ export default function VirtualDemo({ stats, settings, refresh }) {
   const saveStop = async (on, lvl) => {
     const v = parseFloat(lvl);
     const body = { vol_stop_otc: on, ...(on && lvl !== "" && !Number.isNaN(v) ? { vol_stop_otc_level: v } : on ? {} : {}) };
-    if (on && (lvl === "" || Number.isNaN(v) || v <= 0)) { toast.error("Укажите порог волатильности (число)"); return; }
-    if (await call(() => api.put("/settings", body), on ? `Стоп по OTC включён${lvl !== "" && !Number.isNaN(v) ? ` — порог ${v}` : ""}` : "Стоп по OTC выключен")) refresh();
+    if (on && (lvl === "" || Number.isNaN(v) || v <= 0)) { toast.error("Укажите порог волатильности (число)"); return false; }
+    const result = await call(() => api.put("/settings", body), on ? `Стоп по OTC включён${lvl !== "" && !Number.isNaN(v) ? ` — порог ${v}` : ""}` : "Стоп по OTC выключен");
+    if (result) refresh();
+    return !!result;
   };
   const loadRec = async () => {
     const r = await call(() => api.get("/volatility/otc-level"));
@@ -92,6 +94,8 @@ export default function VirtualDemo({ stats, settings, refresh }) {
     });
   };
   const eq = stats?.equity || [];
+  const otcNow = stats?.otc_volatility;
+  const activeLevel = stopLvl !== "" && !Number.isNaN(parseFloat(stopLvl)) ? parseFloat(stopLvl) : null;
   const chs = byCh ? Object.entries(stats?.channels || {}) : [];
   const dom = yDomain(eq, [...Object.keys(STRATEGY_LABELS), ...chs.map(([k]) => k)]);
   const names = { ...STRATEGY_LABELS, ...Object.fromEntries(chs.map(([k, n]) => [k, `Фикс. · ${n}`])) };
@@ -115,7 +119,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       <div data-testid="otc-stop" className={`border p-2 mb-3 ${stopOn ? "border-red-500/40 bg-red-500/5" : "border-zinc-800"}`}>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <ShieldAlert size={14} className={stopOn ? "text-[#FF3B30]" : "text-zinc-500"} />
-          <Switch data-testid="otc-stop-switch" checked={stopOn} onCheckedChange={(v) => { setStopOn(v); if (v && stopLvl) saveStop(v, stopLvl); }} className="data-[state=checked]:bg-[#FF3B30]" />
+          <Switch data-testid="otc-stop-switch" checked={stopOn} onCheckedChange={async (v) => { if (await saveStop(v, stopLvl)) setStopOn(v); }} className="data-[state=checked]:bg-[#FF3B30]" />
           <span className="flex-1 min-w-[220px]">Стоп всей торговли по волатильности OTC — при превышении порога не открывается ни демо, ни реальная сделка</span>
           <Input data-testid="otc-stop-level" type="number" step="0.001" min="0" placeholder="порог σ"
             value={stopLvl} onChange={(e) => setStopLvl(e.target.value)} onBlur={() => stopOn && saveStop(true, stopLvl)}
@@ -124,7 +128,11 @@ export default function VirtualDemo({ stats, settings, refresh }) {
           {stopOn && <Button onClick={() => saveStop(false, stopLvl)} className={`${btnGhost} h-7 text-[11px]`}>Выключить</Button>}
         </div>
         {rec && <div className="mt-2"><AiHint testId="otc-stop-hint" rec={rec} onApply={(v) => { setStopLvl(String(v)); saveStop(true, String(v)); }} applyLabel="Применить порог" /></div>}
-        {stopOn && <div className="mt-1 text-[10px] text-zinc-500">Порог сохраняется в настройках; текущая σ OTC видна на графике ниже — голубая линия (правая шкала). При её пересечении порога вверх сигнал пропускается с пометкой «Стоп по волатильности OTC».</div>}
+        <div className="mt-1 flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500">
+          <span>Текущая OTC: <b className="text-cyan-300">σ {otcNow?.bbw != null ? fmt(otcNow.bbw, 3) : "нет данных"}</b>{otcNow?.asset ? ` · ${otcNow.asset}` : ""}</span>
+          {activeLevel != null && <span>Порог остановки: <b className={stopOn ? "text-[#FF3B30]" : "text-zinc-300"}>σ {fmt(activeLevel, 3)}</b></span>}
+          {stopOn && otcNow?.bbw != null && activeLevel != null && <span className={otcNow.bbw >= activeLevel ? "text-[#FF3B30]" : "text-[#00E676]"}>{otcNow.bbw >= activeLevel ? "ТОРГОВЛЯ ОСТАНОВЛЕНА" : "торговля разрешена"}</span>}
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 mb-1">
         <label className="flex items-center gap-1.5">Линии по каналам <Switch data-testid="equity-by-channel" checked={byCh} onCheckedChange={setByCh} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
@@ -169,7 +177,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       {shade && <TimeStrip ts={stats?.time_stats} />}
       <SessionLegend tz={stats?.time_stats?.tz} />
       <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-cyan-400">— волатильность OTC</span><span className="text-zinc-400">- - волатильность не-OTC</span></div>
-      <VolBars data={eq} summary={stats?.vol_link} />
+      <VolBars data={eq} summary={stats?.vol_link} otcStop={{ enabled: stopOn, level: activeLevel, current: otcNow?.bbw }} />
       <ChannelCharts list={stats?.per_channel} start={start} shade={shade} />
     </Panel>
   );
