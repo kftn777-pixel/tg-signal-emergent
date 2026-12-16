@@ -80,6 +80,23 @@ async def current_otc(uid: str):
     return result
 
 
+async def current_market(uid: str):
+    """Current non-OTC volatility used to keep the dashboard line live during trade pauses."""
+    from hub import po_for
+    po = po_for(uid)
+    values = await asyncio.gather(*(indicators(po, asset, asset) for _, asset in OTC_REFERENCE_ASSETS))
+    values = [v for v in values if v]
+    if not values:
+        return None
+    return {
+        "bbw": round(mean(v["bbw"] for v in values), 5),
+        "atr": round(mean(v["atr"] for v in values), 5),
+        "pctl": round(mean(v["pctl"] for v in values if v.get("pctl") is not None)) if any(v.get("pctl") is not None for v in values) else None,
+        "asset": "market",
+        "at": iso(),
+    }
+
+
 async def otc_over_level(uid: str, settings: dict):
     """Current OTC market volatility at/above the manually set level (regardless of the stop toggle)."""
     if not settings.get("vol_stop_otc_level"):
