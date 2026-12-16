@@ -43,6 +43,8 @@ DEFAULT_SETTINGS = {
     "auto_disable_wr": 0,
     "vol_filter": False,
     "red_skip": True,
+    "vol_stop_otc": False,
+    "vol_stop_otc_level": None,
     "auto_disable_min": 20,
     "auto_disable_manual": False,
     "morning_advice": True,
@@ -101,7 +103,7 @@ async def get_settings(uid: str) -> dict:
     return {**DEFAULT_SETTINGS, **doc}
 
 
-WATCHED_SETTINGS = {"auto_trade", "sequential", "vol_filter", "red_skip", "po_dual", "strategy", "mg_multiplier", "mg_max_steps",
+WATCHED_SETTINGS = {"auto_trade", "sequential", "vol_filter", "red_skip", "vol_stop_otc", "vol_stop_otc_level", "po_dual", "strategy", "mg_multiplier", "mg_max_steps",
                     "fixed_amount", "percent", "mg_base", "default_expiry", "priority", "auto_disable_wr", "auto_disable_min",
                     "max_trades_per_day", "max_daily_loss", "virtual_payout", "signal_tz"}
 CHANNEL_LISTS = ("tg_channels", "yt_channels", "own_channels")

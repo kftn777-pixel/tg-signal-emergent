@@ -1,13 +1,15 @@
 import { tr } from "@/lib/i18n";
-import { FlaskConical, RotateCcw } from "lucide-react";
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
+import { FlaskConical, RotateCcw, ShieldAlert } from "lucide-react";
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts";
 import { Button } from "@/components/ui/button";
 import { api, call, fmt, STRATEGY_LABELS, STRATEGY_COLORS } from "@/lib/api";
-import { Panel, btnGhost } from "@/components/kit";
+import { toast } from "sonner";
+import { Panel, btnGhost, AiHint } from "@/components/kit";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import VolBars from "@/components/VolBars";
 import ChannelCharts from "@/components/chart/ChannelCharts";
-import { useState } from "react";
-import { Switch } from "@/components/ui/switch";
+import { useEffect, useState } from "react";
 import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 const chkDot = ({ cx, cy, payload, index }) => (payload.chk
@@ -61,10 +63,34 @@ function RealShadowCard({ data }) {
   );
 }
 
-export default function VirtualDemo({ stats, refresh }) {
+export default function VirtualDemo({ stats, settings, refresh }) {
   const start = stats?.start_balance ?? 50000;
   const [byCh, setByCh] = useState(true);
   const [shade, setShade] = useState(true);
+  const [stopOn, setStopOn] = useState(false);
+  const [stopLvl, setStopLvl] = useState("");
+  const [rec, setRec] = useState(null);
+  const set = settings || stats?.settings;
+  useEffect(() => {
+    setStopOn(!!set?.vol_stop_otc);
+    setStopLvl(set?.vol_stop_otc_level != null ? String(set.vol_stop_otc_level) : "");
+  }, [set?.vol_stop_otc, set?.vol_stop_otc_level]);
+  const saveStop = async (on, lvl) => {
+    const v = parseFloat(lvl);
+    const body = { vol_stop_otc: on, ...(on && lvl !== "" && !Number.isNaN(v) ? { vol_stop_otc_level: v } : on ? {} : {}) };
+    if (on && (lvl === "" || Number.isNaN(v) || v <= 0)) { toast.error("Укажите порог волатильности (число)"); return; }
+    if (await call(() => api.put("/settings", body), on ? `Стоп по OTC включён${lvl !== "" && !Number.isNaN(v) ? ` — порог ${v}` : ""}` : "Стоп по OTC выключен")) refresh();
+  };
+  const loadRec = async () => {
+    const r = await call(() => api.get("/volatility/otc-level"));
+    if (!r) return;
+    if (r.level == null) { setRec({ label: r.reason }); return; }
+    setRec({
+      label: `Рекомендуемый порог ${r.level} — это уровень «штиль/шторм» по вашей истории OTC за 30 дней (90-й перцентиль из ${r.n} сделок)`,
+      reason: `Выше порога (${r.share_above}% времени) винрейт ${r.wr_above ?? "—"}%, ниже — ${r.wr_below ?? "—"}%. Медиана σ: ${r.median}.`,
+      apply: r.level,
+    });
+  };
   const eq = stats?.equity || [];
   const chs = byCh ? Object.entries(stats?.channels || {}) : [];
   const dom = yDomain(eq, [...Object.keys(STRATEGY_LABELS), ...chs.map(([k]) => k)]);
@@ -86,6 +112,20 @@ export default function VirtualDemo({ stats, refresh }) {
         {Object.keys(STRATEGY_LABELS).map((k) => <StratCard key={k} k={k} d={stats?.strategies?.[k]} start={start} />)}
       </div>
       <div className="mb-3"><RealShadowCard data={stats?.real_shadow} /></div>
+      <div data-testid="otc-stop" className={`border p-2 mb-3 ${stopOn ? "border-red-500/40 bg-red-500/5" : "border-zinc-800"}`}>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <ShieldAlert size={14} className={stopOn ? "text-[#FF3B30]" : "text-zinc-500"} />
+          <Switch data-testid="otc-stop-switch" checked={stopOn} onCheckedChange={(v) => { setStopOn(v); if (v && stopLvl) saveStop(v, stopLvl); }} className="data-[state=checked]:bg-[#FF3B30]" />
+          <span className="flex-1 min-w-[220px]">Стоп всей торговли по волатильности OTC — при превышении порога не открывается ни демо, ни реальная сделка</span>
+          <Input data-testid="otc-stop-level" type="number" step="0.001" min="0" placeholder="порог σ"
+            value={stopLvl} onChange={(e) => setStopLvl(e.target.value)} onBlur={() => stopOn && saveStop(true, stopLvl)}
+            className="w-24 h-7 text-xs font-mono" />
+          <Button data-testid="otc-stop-ai" onClick={loadRec} className={`${btnGhost} h-7 text-[11px]`}>Рассчитать по истории</Button>
+          {stopOn && <Button onClick={() => saveStop(false, stopLvl)} className={`${btnGhost} h-7 text-[11px]`}>Выключить</Button>}
+        </div>
+        {rec && <div className="mt-2"><AiHint testId="otc-stop-hint" rec={rec} onApply={(v) => { setStopLvl(String(v)); saveStop(true, String(v)); }} applyLabel="Применить порог" /></div>}
+        {stopOn && <div className="mt-1 text-[10px] text-zinc-500">Порог сохраняется в настройках; текущая σ OTC видна на графике ниже — голубая линия (правая шкала). При её пересечении порога вверх сигнал пропускается с пометкой «Стоп по волатильности OTC».</div>}
+      </div>
       <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 mb-1">
         <label className="flex items-center gap-1.5">Линии по каналам <Switch data-testid="equity-by-channel" checked={byCh} onCheckedChange={setByCh} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
         <label className="flex items-center gap-1.5">Фон: удачные часы и дни <Switch data-testid="equity-shade" checked={shade} onCheckedChange={setShade} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
@@ -113,6 +153,10 @@ export default function VirtualDemo({ stats, refresh }) {
                 label={endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length])} />
             ))}
             <Line yAxisId="vol" type="monotone" dataKey="vol_otc" name="vol_otc" stroke="#22D3EE" strokeWidth={1} strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
+            {stopOn && stopLvl && !Number.isNaN(parseFloat(stopLvl)) && (
+              <ReferenceLine yAxisId="vol" data-testid="otc-stop-line" y={parseFloat(stopLvl)} stroke="#FF3B30" strokeDasharray="5 3" strokeWidth={1}
+                label={{ value: "стоп OTC", fill: "#FF3B30", fontSize: 9, position: "insideTopRight" }} />
+            )}
             <Line yAxisId="vol" type="monotone" dataKey="vol_market" name="vol_market" stroke="#A1A1AA" strokeWidth={1} strokeDasharray="3 2" strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>

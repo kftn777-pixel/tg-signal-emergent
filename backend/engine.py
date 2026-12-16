@@ -938,6 +938,23 @@ def expiry_override(ch):
     return int(v) if (ch or {}).get("exp_override") and v else None
 
 
+async def otc_stop_block(uid: str, ctx: dict, p: dict, s: dict) -> str | None:
+    """Global OTC-volatility stop: when the OTC line on the main chart crosses the level, all trading pauses."""
+    if not s.get("vol_stop_otc"):
+        return None
+    lvl = s.get("vol_stop_otc_level")
+    if not lvl:
+        return None
+    vol = await _vol_until(ctx, p)
+    v = (vol or {}).get("bbw")
+    if v is None:
+        return None
+    ctx["vol"] = vol
+    if v < float(lvl):
+        return None
+    return f"Стоп по волатильности OTC: σ {v:.3f} ≥ порога {float(lvl):.3f} — сделка не открыта (ни демо, ни реал)"
+
+
 async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
     ov = expiry_override(ch)
     if ov:
@@ -979,6 +996,11 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         v = z["atr"] if z["ind"] == "atr" else z["bbw"]
         await set_signal(sig_id, status="skipped", vol_skip=True, note=f"Пропущен: красная зона волатильности (σ {v:.3f})")
         return
+    if s.get("vol_stop_otc"):
+        stop = await otc_stop_block(uid, ctx, p, s)
+        if stop:
+            await set_signal(sig_id, status="skipped", vol_skip=True, note=stop)
+            return
     results = await asyncio.gather(run_virtual(ctx, p, s), run_real(ctx, p, s), return_exceptions=True)
     if p.get("gate_id") and not p.get("resolved"):
         return

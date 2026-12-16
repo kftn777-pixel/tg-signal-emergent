@@ -90,7 +90,7 @@ export default function Dashboard() {
           <BotPanel status={status} settings={settings} refresh={refresh} />
         </aside>
         <main className="md:col-span-8 lg:col-span-9 flex flex-col gap-4">
-          <VirtualDemo stats={stats} refresh={refresh} />
+          <VirtualDemo stats={stats} settings={settings} refresh={refresh} />
           <ChannelStats rows={channels} />
           <SessionJournal />
           <TraderCompare />

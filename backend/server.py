@@ -90,6 +90,8 @@ class SettingsIn(BaseModel):
     charts_every_h: Optional[float] = Field(None, ge=0, le=48)
     vol_filter: Optional[bool] = None
     red_skip: Optional[bool] = None
+    vol_stop_otc: Optional[bool] = None
+    vol_stop_otc_level: Optional[float] = Field(None, ge=0, le=100)
     auto_disable_min: Optional[int] = Field(None, ge=5, le=500)
     daily_report: Optional[bool] = None
     report_hour: Optional[int] = Field(None, ge=0, le=23)
@@ -212,6 +214,26 @@ def public_settings(s: dict) -> dict:
 
 def uid_of(u: dict) -> str:
     return u["user_id"]
+
+
+@api.get("/volatility/otc-level")
+async def volatility_otc_level(u: dict = Depends(get_current_user)):
+    """Auto level for the OTC trade stop: highest BBW of the last 30 days of virtual OTC trades' 90th percentile."""
+    uid = uid_of(u)
+    rows = await db.trades.find({"user_id": uid, "kind": "virtual", "status": "closed", "vol": {"$ne": None},
+                                 "asset": {"$regex": "_otc$"}, "opened_at": {"$gte": iso(now() - timedelta(days=30))}},
+                                {"_id": 0, "vol.bbw": 1, "result": 1}).sort("opened_at", 1).to_list(20000)
+    vals = sorted(r["vol"]["bbw"] for r in rows if (r.get("vol") or {}).get("bbw"))
+    if len(vals) < 20:
+        return {"level": None, "n": len(vals), "reason": "Мало данных: нужно хотя бы 20 сделок по OTC-парам за 30 дней"}
+    from statistics import median
+    lvl = round(vals[int(0.9 * (len(vals) - 1))], 3)
+    above = [r for r in rows if (r.get("vol") or {}).get("bbw") is not None and r["vol"]["bbw"] >= lvl]
+    below = [r for r in rows if (r.get("vol") or {}).get("bbw") is not None and r["vol"]["bbw"] < lvl]
+    wr = lambda rs: round(sum(r["result"] == "win" for r in rs) / len(rs) * 100, 1) if rs else None
+    return {"level": lvl, "n": len(vals), "median": round(median(vals), 3), "p90": lvl,
+            "wr_above": wr(above), "wr_below": wr(below),
+            "share_above": round(len(above) / len(vals) * 100, 1)}
 
 
 @api.get("/")
