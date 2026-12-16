@@ -66,6 +66,10 @@ export default function VolatilityPanel({ settings, refresh }) {
           <span className="flex-1 min-w-[200px]">Не ставить реально, когда волатильность пары в зоне, где обычно начинаются серии проигрышей</span>
           <Button data-testid="vol-backfill-btn" onClick={backfill} disabled={busy} className={`${btnGhost} h-7 text-[11px]`}>{busy ? "..." : "Заполнить историю 7 дн."}</Button>
         </div>
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs">
+          <Switch data-testid="vol-reverse-switch" checked={!!settings?.vol_reverse} onCheckedChange={async (v) => { if (await call(() => api.put("/settings", { vol_reverse: v }), v ? "Разворот при высокой волатильности включён" : "Разворот выключен") ) refresh(); }} className="data-[state=checked]:bg-[#F5A623]" />
+          <span className="flex-1 min-w-[200px]">При волатильности выше нормы не пропускать сигнал, а торговать против него (разворот направления)</span>
+        </div>
         <p className="text-[11px] text-zinc-400 leading-snug">
           На каждой сделке бот записывает ширину канала Боллинджера (20, 2) и ATR (14) на минутных свечах. Для каждой связки «пара + канал + стратегия» он ищет уровень, выше которого винрейт заметно падает и сделки уходят в минус.
           Блокировка начинается после {d?.min_trades || 50} сделок; уровень считается по всей истории связки, а таблица и выгода — за 90 дней. Для реальных сделок выгода считается по тем ставкам, которые фильтр пометил как опасные. Когда обученная связка входит в опасную зону или выходит из неё, бот пишет в ваш Telegram («Избранное») — даже если фильтр выключен. Виртуальные сделки идут всегда, поэтому видно, сколько фильтр сэкономил бы или упустил (оценка без подглядывания в будущее).

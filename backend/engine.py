@@ -982,14 +982,19 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
            "mult": float(ch.get("mult", 1.0)) if ch else 1.0,
            "vol_task": asyncio.create_task(volatility.indicators(po_for(uid), p["po_asset"], p["asset"]))}
     z = None
-    if s.get("red_skip", True) and not bypass(s, "red_zone"):
+    if (s.get("red_skip", True) or s.get("vol_reverse")) and not bypass(s, "red_zone"):
         z = await tag_vol(uid, sig_id, ctx, p, s)
     else:
         asyncio.create_task(tag_vol(uid, sig_id, ctx, p, s))
     if z and z.get("danger"):
         v = z["atr"] if z["ind"] == "atr" else z["bbw"]
-        await set_signal(sig_id, status="skipped", vol_skip=True, note=f"Пропущен: красная зона волатильности (σ {v:.3f})")
-        return
+        if s.get("vol_reverse"):
+            p["direction"] = "put" if p["direction"] == "call" else "call"
+            p["vol_reversed"] = True
+            await set_signal(sig_id, note=f"Волатильность выше нормы (σ {v:.3f}) — вхожу против сигнала")
+        else:
+            await set_signal(sig_id, status="skipped", vol_skip=True, note=f"Пропущен: красная зона волатильности (σ {v:.3f})")
+            return
     if s.get("vol_stop_otc"):
         stop = await otc_stop_block(uid, ctx, p, s)
         if stop:

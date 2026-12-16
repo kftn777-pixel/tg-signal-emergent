@@ -92,6 +92,7 @@ class SettingsIn(BaseModel):
     red_skip: Optional[bool] = None
     vol_stop_otc: Optional[bool] = None
     vol_stop_otc_level: Optional[float] = Field(None, ge=0, le=100)
+    vol_reverse: Optional[bool] = None
     auto_disable_min: Optional[int] = Field(None, ge=5, le=500)
     daily_report: Optional[bool] = None
     report_hour: Optional[int] = Field(None, ge=0, le=23)
