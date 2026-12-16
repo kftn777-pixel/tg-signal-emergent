@@ -70,17 +70,38 @@ export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"]) {
   return out;
 }
 
+const fmtCache = new Map();
+const fmtFor = (tz) => {
+  if (!fmtCache.has(tz)) fmtCache.set(tz, new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }));
+  return fmtCache.get(tz);
+};
+const idxCache = new WeakMap();
+const idxFor = (eq) => {
+  if (!idxCache.has(eq)) idxCache.set(eq, new Map(eq.filter((x) => typeof x?.n === "number").map((x) => [x.n, x])));
+  return idxCache.get(eq);
+};
+
 export function terminalTick(eq, tz, n) {
-  const point = eq?.find((x) => x.n === Number(n));
+  const point = eq ? idxFor(eq).get(Number(n)) : null;
   if (!point?.time) return n;
-  return new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(point.time));
+  return fmtFor(tz).format(new Date(point.time));
 }
 
+const hourFmtCache = new Map();
+const hourFmtFor = (tz) => {
+  if (!hourFmtCache.has(tz)) hourFmtCache.set(tz, new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", hour: "2-digit", minute: "2-digit", hour12: false }));
+  return hourFmtCache.get(tz);
+};
+const sessionHoursCache = new Map();
 function terminalSessionHours(session, tz) {
+  const key = `${session.id}:${tz || "UTC"}`;
+  if (sessionHoursCache.has(key)) return sessionHoursCache.get(key);
   const base = new Date("2026-01-05T00:00:00Z");
-  const at = (hour) => new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(base.getTime() + hour * 3600000));
+  const at = (hour) => hourFmtFor(tz).format(new Date(base.getTime() + hour * 3600000));
   const utc = `${String(session.open).padStart(2, "0")}:00–${String(session.close).padStart(2, "0")}:00 UTC`;
-  return `${utc} · ${at(session.open)}–${at(session.close)} терминал`;
+  const out = `${utc} · ${at(session.open)}–${at(session.close)} терминал`;
+  sessionHoursCache.set(key, out);
+  return out;
 }
 
 export function SessionLegend({ tz }) {
