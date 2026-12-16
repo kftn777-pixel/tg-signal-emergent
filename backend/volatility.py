@@ -447,6 +447,26 @@ async def zone_loop() -> None:
         await asyncio.sleep(60)
 
 
+async def sample_loop() -> None:
+    """Persist a per-user OTC/market volatility reading every minute so chart lines move between trades."""
+    while True:
+        try:
+            uids = await db.settings.distinct("user_id", {"$or": [{"tg_channels.0": {"$exists": True}}, {"po_ssid": {"$ne": None}}]})
+            for uid in uids:
+                otc, market = await asyncio.gather(current_otc(uid), current_market(uid))
+                doc = {"user_id": uid, "at": iso(), "at_ts": now().timestamp()}
+                if otc and otc.get("bbw") is not None:
+                    doc["otc"] = round(float(otc["bbw"]), 5)
+                if market and market.get("bbw") is not None:
+                    doc["market"] = round(float(market["bbw"]), 5)
+                if "otc" in doc or "market" in doc:
+                    await db.vol_samples.update_one({"user_id": uid, "at": doc["at"]}, {"$set": doc}, upsert=True)
+            await db.vol_samples.delete_many({"at_ts": {"$lt": now().timestamp() - 86400 * 31}})
+        except Exception as e:
+            log.warning("vol sample loop: %s", e)
+        await asyncio.sleep(60)
+
+
 def merge_stop_intervals(events: list, still_active: bool) -> list:
     """Timestamps when a signal was skipped by the OTC stop → [{from, to}] chart bands.
     Consecutive skips merge into one interval; `to=None` means the stop is still on."""

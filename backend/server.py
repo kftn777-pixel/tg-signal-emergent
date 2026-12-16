@@ -24,7 +24,7 @@ import yt_monitor
 from extras import router as extras_router, register_channel
 from optimizer import router as optimizer_router
 from journal import router as journal_router
-from volatility import router as volatility_router, zone_loop
+from volatility import router as volatility_router, zone_loop, sample_loop
 from special import router as special_router
 import elog
 import cluster
@@ -873,9 +873,28 @@ async def stats(u: dict = Depends(get_current_user)):
     po = po_for(uid)
     real_shadow = {**summarize(shadow_rows), "connected": bool(po.connected and po.is_demo is False) or (bool(s.get("po_dual")) and __import__("recon").real_feed_view(uid)["connected"]), "dual": bool(s.get("po_dual")), "delay_s": await engine.demo_delay_average(uid)}
     import volatility
+    import chartx
     otc_now = await volatility.current_otc(uid)
     otc_plot = otc_now or await volatility.latest_otc_volatility(uid)
     market_now = await volatility.current_market(uid)
+    # Background readings so vol lines move between trades; interleaved into the equity timeline in time order.
+    since_t = vrows[0]["closed_at"] if vrows else iso(now() - timedelta(days=1))
+    samples = [s for s in await db.vol_samples.find({"user_id": uid, "at": {"$gte": since_t}},
+                                                    {"_id": 0, "at": 1, "otc": 1, "market": 1}).sort("at", 1).to_list(50000)
+               if s.get("otc") is not None or s.get("market") is not None]
+    if samples:
+        merged, last_bal, si = [], {}, 0
+        tz = ZoneInfo(s["signal_tz"])
+        for pt in equity:
+            while si < len(samples) and samples[si]["at"] < (pt.get("time") or ""):
+                smp = samples[si]
+                merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
+                si += 1
+            last_bal = {k: v for k, v in pt.items() if k not in ("n", "time")}
+            merged.append({**pt, "n": len(merged)})
+        for smp in samples[si:]:
+            merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
+        equity = merged
     if otc_plot or market_now:
         live = {"n": len(equity), "time": iso(), **cur, **carry}
         if otc_plot and otc_plot.get("bbw") is not None:
@@ -1169,7 +1188,7 @@ async def startup():
         app.state.leader_tasks = [asyncio.create_task(autostart()), asyncio.create_task(poller()),
                                   asyncio.create_task(yt_monitor.sync(yt_monitor.fan_out)), asyncio.create_task(report_loop()),
                                   asyncio.create_task(zone_loop()), asyncio.create_task(elog.doctor_loop()),
-                                  asyncio.create_task(optimizer_autotune_loop()), asyncio.create_task(__import__("watch").watch_loop()), asyncio.create_task(ownsig.scan_loop()), asyncio.create_task(poaccounts.keep_loop()), asyncio.create_task(candlecheck.loop())]
+                                  asyncio.create_task(optimizer_autotune_loop()), asyncio.create_task(__import__("watch").watch_loop()), asyncio.create_task(ownsig.scan_loop()), asyncio.create_task(poaccounts.keep_loop()), asyncio.create_task(candlecheck.loop()), asyncio.create_task(sample_loop())]
         import tg_backup
         app.state.leader_tasks.append(asyncio.create_task(tg_backup.loop()))
 
