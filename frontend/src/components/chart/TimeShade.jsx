@@ -70,6 +70,29 @@ export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"]) {
   return out;
 }
 
+// Red bands where all trading was paused by the global OTC stop (intervals: {from, to|null}, to=null = still stopped).
+export function stopAreas(eq, intervals, [y0, y1]) {
+  if (!eq?.length || !intervals?.length) return [];
+  const nAt = (iso, last) => {
+    let found = null;
+    for (const p of eq) {
+      if (!p.time) continue;
+      if (!last && p.time >= iso) return p.n;
+      if (last && p.time <= iso) found = p.n;
+    }
+    return found;
+  };
+  return intervals.map((iv, i) => {
+    let x1 = iv.from ? nAt(iv.from, false) : null;
+    let x2 = iv.to ? nAt(iv.to, true) : null;
+    if (iv.from && x1 == null) x1 = eq[0].n;
+    if (iv.to && x2 == null) x2 = eq[eq.length - 1].n;
+    if (typeof x1 === "number" && typeof x2 === "number" && x2 <= x1) x2 = x1 + 0.9;
+    return <ReferenceArea key={`otc-stop-${i}`} x1={x1 ?? "dataMin"} x2={x2 ?? "dataMax"} y1={y0} y2={y1}
+      fill="#FF3B30" fillOpacity={0.1} stroke="none" ifOverflow="hidden" />;
+  });
+}
+
 const fmtCache = new Map();
 const fmtFor = (tz) => {
   if (!fmtCache.has(tz)) fmtCache.set(tz, new Intl.DateTimeFormat("ru-RU", { timeZone: tz || "UTC", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }));

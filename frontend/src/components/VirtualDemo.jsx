@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import VolBars from "@/components/VolBars";
 import ChannelCharts from "@/components/chart/ChannelCharts";
 import { useEffect, useState } from "react";
-import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
+import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 const chkDot = ({ cx, cy, payload, index }) => (payload.chk
   ? <circle key={index} cx={cx} cy={cy} r={2.6} fill={payload.chk === "ok" ? "#00E676" : "#FF3B30"} stroke="#09090b" strokeWidth={0.6} />
@@ -148,6 +148,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
             <YAxis yAxisId="vol" orientation="right" stroke="#52525b" fontSize={9} tickLine={false} width={34} tickFormatter={(v) => `${Number(v).toFixed(1)}`} />
             {sessionAreas(eq, stats?.time_stats?.tz, dom)}
             {shade && shadeAreas(eq, stats?.time_stats, dom)}
+            {stopAreas(eq, stats?.otc_stop_intervals, dom)}
             <Tooltip
               contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
               formatter={(v, name) => [name === "vol_otc" || name === "vol_market" ? `${fmt(v, 3)}%` : `${fmt(v)}`, name === "vol_otc" ? "Волатильность OTC" : name === "vol_market" ? "Волатильность не-OTC" : names[name] || name]}
@@ -176,8 +177,8 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       )}
       {shade && <TimeStrip ts={stats?.time_stats} />}
       <SessionLegend tz={stats?.time_stats?.tz} />
-      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-cyan-400">— волатильность OTC</span><span className="text-zinc-400">- - волатильность не-OTC</span></div>
-      <VolBars data={eq} summary={stats?.vol_link} otcStop={{ enabled: stopOn, level: activeLevel, current: otcNow?.bbw }} />
+      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-cyan-400">— волатильность OTC</span><span className="text-zinc-400">- - волатильность не-OTC</span>{(stats?.otc_stop_intervals || []).length > 0 && <span className="text-[#FF3B30]">▮ стоп OTC — торговля отключена</span>}</div>
+      <VolBars data={eq} summary={stats?.vol_link} otcStop={{ enabled: stopOn, level: activeLevel, current: otcNow?.bbw }} stopIvs={stats?.otc_stop_intervals || []} />
       <ChannelCharts list={stats?.per_channel} start={start} shade={shade} />
     </Panel>
   );

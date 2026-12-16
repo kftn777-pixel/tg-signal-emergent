@@ -175,6 +175,18 @@ def test_non_otc_asset_also_stopped(monkeypatch):
     assert run(engine.otc_stop_block("u1", mkctx({"bbw": 0.1}), {"po_asset": "EURUSD"}, s))
 
 
+def test_merge_stop_intervals():
+    from volatility import merge_stop_intervals
+    ev = ["2026-12-16T10:00:00+00:00", "2026-12-16T10:20:00+00:00", "2026-12-16T12:00:00+00:00"]
+    ivs = merge_stop_intervals(ev, False)
+    assert len(ivs) == 2
+    assert ivs[0]["from"].startswith("2026-12-16T10:00") and ivs[0]["to"].startswith("2026-12-16T10:20")
+    assert ivs[1]["from"].startswith("2026-12-16T12:00") and ivs[1]["to"].startswith("2026-12-16T12:00")
+    open_ivs = merge_stop_intervals(ev, True)
+    assert open_ivs[-1]["to"] is None and open_ivs[-1]["from"].startswith("2026-12-16T12:00")
+    assert merge_stop_intervals([], True) == []
+
+
 def test_string_level_parsed(monkeypatch):
     async def current(uid):
         return {"asset": "EURUSD_otc", "bbw": 0.4}

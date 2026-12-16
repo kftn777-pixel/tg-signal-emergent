@@ -5,6 +5,7 @@ from datetime import timedelta
 from statistics import mean, pstdev
 from fastapi import APIRouter, Depends, Query
 import httpx
+from datetime import datetime
 from db import db, now, iso
 from auth import get_current_user
 import prices
@@ -396,3 +397,25 @@ async def zone_loop() -> None:
         except Exception as e:
             log.warning("zone loop: %s", e)
         await asyncio.sleep(60)
+
+
+def merge_stop_intervals(events: list, still_active: bool) -> list:
+    """Timestamps when a signal was skipped by the OTC stop → [{from, to}] chart bands.
+    Consecutive skips merge into one interval; `to=None` means the stop is still on."""
+    def t(v):
+        return datetime.fromisoformat(v).timestamp()
+
+    ivs: list = []
+    for x in sorted(e for e in events if e):
+        if ivs and ivs[-1]["to"] is None:
+            continue
+        last = ivs[-1] if ivs else None
+        if last and x > last["to"] and (t(x) - t(last["to"])) <= 600:
+            last["to"] = x
+        elif last and x > last["from"] and x < last["to"]:
+            continue
+        else:
+            ivs.append({"from": x, "to": x})
+    if still_active and ivs:
+        ivs[-1]["to"] = None
+    return ivs

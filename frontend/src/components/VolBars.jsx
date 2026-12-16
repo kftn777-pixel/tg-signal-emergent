@@ -1,4 +1,5 @@
-import { Bar, BarChart, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, Cell, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { stopAreas } from "@/components/chart/TimeShade";
 
 const fill = (z) => (z === true ? "#FF3B30" : z === false ? "#00E676" : "#52525b");
 
@@ -30,7 +31,7 @@ function Summary({ s }) {
   );
 }
 
-export default function VolBars({ data, summary, otcStop }) {
+export default function VolBars({ data, summary, otcStop, stopIvs }) {
   return (
     <div data-testid="vol-bars" className="border border-t-0 border-zinc-800 p-2">
       <div className="flex justify-between text-[10px] text-zinc-500 mb-1">
@@ -43,6 +44,7 @@ export default function VolBars({ data, summary, otcStop }) {
             <XAxis dataKey="n" hide />
             <YAxis stroke="#71717a" fontSize={10} tickLine={false} width={50} domain={[0, 3]} allowDataOverflow ticks={[0, 1, 2, 3]} />
             <ReferenceLine y={1} stroke="#FF3B30" strokeDasharray="3 3" />
+            {stopAreas(data, stopIvs, [0, 3])}
             <Tooltip content={<Tip />} cursor={{ fill: "#27272a55" }} />
             <Bar dataKey="vr" isAnimationActive={false} minPointSize={1}>
               {data.map((d) => <Cell key={d.n} fill={fill(d.vz)} fillOpacity={d.vres === "loss" ? 1 : 0.35} />)}
