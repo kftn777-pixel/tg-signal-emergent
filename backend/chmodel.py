@@ -21,7 +21,7 @@ def _uid(u: dict) -> str:
 
 async def memory(uid: str, cid, d=None) -> dict | None:
     m = await (db if d is None else d).ch_memory.find_one({"user_id": uid, "channel_id": str(cid)}, {"_id": 0})
-    return m if m and (m.get("style") or m.get("examples") or m.get("rules")) else None
+    return m if m and (m.get("style") or m.get("examples") or m.get("rules") or m.get("session_terms")) else None
 
 
 def prompt_addon(m: dict | None) -> str:
@@ -32,6 +32,10 @@ def prompt_addon(m: dict | None) -> str:
         out.append(f"ПРАВИЛА ЭТОГО КАНАЛА ОТ ПОЛЬЗОВАТЕЛЯ (главный приоритет, исполняй буквально):\n{m['rules']}")
     if m.get("style"):
         out.append(f"ОСОБЕННОСТИ ЭТОГО КАНАЛА (выучено):\n{m['style']}")
+    if m.get("session_terms"):
+        out.append("Статистика слов этого канала, только подсказки для неоднозначного текста. "
+                   "Не создавай вход или перекрытие по одному слову. Явные поля и исправления важнее. "
+                   + json.dumps(m["session_terms"], ensure_ascii=False))
     ex = (m.get("examples") or [])[-MAX_EX:]
     if ex:
         out.append("ИСПРАВЛЕНИЯ ПОЛЬЗОВАТЕЛЯ ПО ЭТОМУ КАНАЛУ (приоритет выше общих правил):")

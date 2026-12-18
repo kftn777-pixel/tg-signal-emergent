@@ -1494,7 +1494,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
         bal_after = round(await asyncio.wait_for(po.balance(), 5), 2)
     except Exception:
         bal_after = round(balance + profit, 2)
-    await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "closed", "result": res, "profit": profit, "closed_at": iso(), "balance_after": bal_after}})
+    await db.trades.update_one({"id": t["id"]}, {"$set": {**verified, "closed_at": iso(), "balance_after": bal_after}})
     if res == "loss":
         await check_streak(uid, ctx["ch"], s)
     if s["notify_pocket"]:

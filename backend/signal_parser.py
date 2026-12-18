@@ -108,7 +108,7 @@ def _extract_json(text: str) -> dict:
 async def parse_signal(text: str, mem: dict = None) -> dict:
     """mem: per-channel AI memory (chmodel); when present the AI with that memory decides instead of the fast path."""
     q = quick_parse(text)
-    if q and (not mem or STRUCTURED_SIGNAL_RX.search(text)):
+    if q and (not mem or not any(mem.get(k) for k in ("style", "rules", "examples")) or STRUCTURED_SIGNAL_RX.search(text)):
         return q
     import chmodel
     chat = LlmChat(

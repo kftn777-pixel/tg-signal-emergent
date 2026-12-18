@@ -26,6 +26,33 @@ def manager_for(uid, t):
     return po_for(uid)
 
 
+def broker_times(deal, trade):
+    """Only accept epoch timestamps close to the recorded order, never local wall times."""
+    from datetime import datetime
+    import math
+    out = {}
+    try:
+        submitted = datetime.fromisoformat(trade["opened_at"]).timestamp()
+        for field, names, expected in (
+            ("broker_entry", ("openTimestamp", "open_timestamp", "openTime", "open_time"), submitted),
+            ("broker_exit", ("closeTimestamp", "close_timestamp", "closeTime", "close_time"), submitted + int(trade["expiry"]))):
+            for name in names:
+                try:
+                    value = float(deal.get(name))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if value > 1e12:
+                    value /= 1000
+                if math.isfinite(value) and abs(value - expected) <= 120:
+                    out[field] = value
+                    break
+        if out.get("broker_exit", float("inf")) <= out.get("broker_entry", submitted):
+            out.pop("broker_exit", None)
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return {}
+    return out
+
+
 def settlement(deal, t):
     """A missing, inconsistent, nonfinite or incomplete result is not a draw."""
     if str(deal.get("id")) != str(t.get("po_trade_id")):
@@ -46,7 +73,7 @@ def settlement(deal, t):
             return None
         if (result == "win" and profit <= 0) or (result == "loss" and profit >= 0) or (result == "draw" and profit != 0):
             return None
-        return {"status": "closed", "result": result, "profit": round(profit, 2)}
+        return {"status": "closed", "result": result, "profit": round(profit, 2), **broker_times(deal, t)}
     except (KeyError, TypeError, ValueError):
         return None
 
