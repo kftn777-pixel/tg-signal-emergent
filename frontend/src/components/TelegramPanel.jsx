@@ -1,3 +1,4 @@
+import { ReverseSignal } from "@/components/ReverseSignal";
 import { useEffect, useRef, useState } from "react";
 import { Send, LogOut, RefreshCw, QrCode, Plus, Trash2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -342,6 +343,7 @@ function ChannelManager({ selected, settings, refresh }) {
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <EntryDelay c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <ChannelMartingale c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
+            <ReverseSignal c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
             <AnalyzeButton c={c} onApply={(mode) => save(selected.map((x) => (x.id === c.id ? { ...x, parse_mode: mode } : x)), "Режим применён")} />
             <DiagnoseButton c={c} />
             <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">

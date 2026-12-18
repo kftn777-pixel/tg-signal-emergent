@@ -108,7 +108,7 @@ WATCHED_SETTINGS = {"auto_trade", "sequential", "vol_filter", "red_skip", "vol_s
                     "fixed_amount", "percent", "mg_base", "default_expiry", "priority", "auto_disable_wr", "auto_disable_min",
                     "max_trades_per_day", "max_daily_loss", "virtual_payout", "signal_tz"}
 CHANNEL_LISTS = ("tg_channels", "yt_channels", "own_channels")
-WATCHED_CHANNEL_KEYS = {"real", "mult", "sequential", "exp_override", "exp_override_s", "entry_delay", "entry_delay_s",
+WATCHED_CHANNEL_KEYS = {"reverse_signal", "real", "mult", "sequential", "exp_override", "exp_override_s", "entry_delay", "entry_delay_s",
                         "entry_delay_auto", "blocked_assets", "parse_mode", "priority", "preset_enabled", "mg_own",
                         "mg_pct", "mg_mult", "snap_guard", "candle_sync", "bot_listen", "session_auto"}
 

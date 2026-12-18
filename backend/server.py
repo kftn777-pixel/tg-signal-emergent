@@ -150,6 +150,7 @@ class ChannelItem(BaseModel):
     entry_delay_s: Optional[int] = Field(None, ge=1, le=600)
     snap_guard: Optional[bool] = None
     snap_threshold: Optional[int] = Field(None, ge=30, le=95)
+    reverse_signal: bool = False
     mg_own: Optional[bool] = None
     mg_pct: Optional[float] = Field(None, ge=0.1, le=100)
     mg_mult: Optional[float] = Field(None, ge=1, le=10)

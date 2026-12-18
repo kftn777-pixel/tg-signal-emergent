@@ -1,3 +1,4 @@
+import { ReverseSignal } from "@/components/ReverseSignal";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Crosshair } from "lucide-react";
@@ -32,6 +33,7 @@ function Row({ d, ch, reload }) {
       <ExpiryOverride c={c} onSave={(p, msg) => patch(p, msg)} />
       <EntryDelay c={c} testIdPrefix="own-channel" onSave={(p, msg) => patch(p, msg)} />
       <ChannelMartingale c={c} onSave={(p, msg) => patch(p, msg)} />
+      <ReverseSignal c={c} onSave={(p, msg) => patch(p, msg)} />
       <label title="Последовательный приём: сигнал не отправляется в терминал и на график, пока не завершится предыдущая экспирация по этому каналу" className="flex items-center gap-1 text-[10px] text-zinc-400">по очереди
         <Switch data-testid={`own-channel-seq-${d.id}`} checked={!!c.sequential} onCheckedChange={(v) => patch({ sequential: v }, v ? "Последовательный приём включён" : "Последовательный приём выключен")} className="scale-75 data-[state=checked]:bg-[#00B8D4]" />
       </label>

@@ -595,6 +595,7 @@ class OwnChIn(BaseModel):
     entry_delay: Optional[bool] = None
     entry_delay_s: Optional[int] = Field(None, ge=1, le=600)
     sequential: Optional[bool] = None
+    reverse_signal: bool = False
     mg_own: Optional[bool] = None
     mg_pct: Optional[float] = Field(None, ge=0.1, le=100)
     mg_mult: Optional[float] = Field(None, ge=1, le=10)

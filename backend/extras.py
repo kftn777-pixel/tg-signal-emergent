@@ -58,6 +58,7 @@ class YtItem(BaseModel):
     days: List[Annotated[int, Field(ge=0, le=6)]] = []
     time_ranges: List[YtTimeRange] = []
     candle_sync: Optional[bool] = None
+    reverse_signal: bool = False
     mg_own: Optional[bool] = None
     mg_pct: Optional[float] = Field(None, ge=0.1, le=100)
     mg_mult: Optional[float] = Field(None, ge=1, le=10)

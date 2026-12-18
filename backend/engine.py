@@ -709,6 +709,12 @@ async def _candle_now(po, po_asset: str, m_ts: int, timeout: float = 3.0):
     return None, None
 
 
+def apply_channel_direction(p: dict) -> None:
+    if p.get("channel_reversed"):
+        original = p.setdefault("signal_direction", p["direction"])
+        p["direction"] = {"call": "put", "put": "call"}[original]
+
+
 async def gate_branch(p: dict) -> bool:
     """Candle-close plan entries: wait for the branch decided at the candle close; False = this branch is not traded."""
     fut = _GATES.get(p.get("gate_id"))
@@ -719,6 +725,7 @@ async def gate_branch(p: dict) -> bool:
         return False
     if not p.get("resolved"):
         p.update(br, resolved=True)
+        apply_channel_direction(p)
         if not br.get("overlap"):
             p.pop("overlap", None)
     return True
@@ -990,7 +997,12 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         v = z["atr"] if z["ind"] == "atr" else z["bbw"]
         await set_signal(sig_id, status="skipped", vol_skip=True, note=f"Пропущен: красная зона волатильности (σ {v:.3f})")
         return
-    if s.get("vol_reverse") and not s.get("vol_stop_otc"):
+    # Keep parsed input and the trader's session direction unchanged.
+    if ch and ch.get("reverse_signal"):
+        p = {**p, "channel_reversed": True}
+        if not p.get("gate_id") or p.get("resolved"):
+            apply_channel_direction(p)
+    elif s.get("vol_reverse") and not s.get("vol_stop_otc"):
         over = await volatility.otc_over_level(uid, s)
         if over:
             ov = over["vol"] or {}
@@ -1007,7 +1019,8 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         return
     await sync_virtual_to_broker(uid, sig_id, s)
     notes = [str(r) for r in results if r]
-    await set_signal(sig_id, status="done", note="; ".join(notes))
+    reversal = {"channel_reversed": True, "entry_direction": p["direction"]} if p.get("signal_direction") else {}
+    await set_signal(sig_id, status="done", note="; ".join(notes), **reversal)
     if s["notify_virtual"]:
         await notify_virtual(uid, sig_id, p)
     es = effective(s, ch)
@@ -1057,6 +1070,7 @@ async def auto_disable(uid: str, ch: dict, s: dict) -> None:
 def base_trade(ctx: dict, p: dict, kind: str, strategy: str, amount: float, mg_step) -> dict:
     return {"id": str(uuid.uuid4()), "user_id": ctx["uid"], "signal_id": ctx["sig_id"], "kind": kind,
             "channel_id": ctx["channel_id"], "channel": ctx["channel"], "strategy": strategy,
+            **({"signal_direction": p["signal_direction"], "channel_reversed": True} if p.get("signal_direction") else {}),
             "asset": p["po_asset"], "direction": p["direction"], "expiry": p["expiry_seconds"],
             "amount": amount, "mg_step": mg_step, "overlap": bool(p.get("overlap")),
             "status": "open", "result": None, "profit": None, "opened_at": iso(), "closed_at": None, "vol": ctx.get("vol")}
