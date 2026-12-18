@@ -272,9 +272,16 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         # Image failed but we have caption text — log error but proceed with text parsing
         await set_signal(sig["id"], image_note=sig.get("image_error", "Ошибка чтения изображения"))
     from goodtrade import parse_table
+    rich = sig.get("tg_rich_table")
+    if rich and re.search(r"good[\s_-]*trade", title, re.I):
+        text = f"{text}\n{rich}"
+        await set_signal(sig["id"], text=text)
+    elif rich and text == "[Медиа]":
+        await set_signal(sig["id"], status="ignored", note="Таблица Telegram вне канала GoodTrade")
+        return {**sig, "status": "ignored"}
     try:
         table = parse_table(title, text, sig, expiry_from_text) if sig["source"] == "telegram" else None
-        if table and not known_asset(table["asset"]):
+        if table and not (known_asset(table["asset"]) or (table["asset"] == "BHDCNY" and table["otc"])):
             raise ValueError("неизвестная пара")
     except ValueError as exc:
         _clear_partial(uid, sig, ch)

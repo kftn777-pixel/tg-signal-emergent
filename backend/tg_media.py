@@ -364,11 +364,16 @@ async def deliver(manager, messages, chat_id):
     if not claim.upserted_id:
         return
 
+    from tg_rich import extract, is_table
     caption_parts = []
+    tables = []
     for m in messages:
         raw_text = getattr(m, "raw_text", None) or getattr(m, "message", None)
         if raw_text:
             caption_parts.append(str(raw_text))
+        rich = extract(m)
+        if is_table(rich) and rich != raw_text:
+            tables.append(rich)
         page = _webpage(m)
         if page:
             page_text = "\n".join(str(getattr(page, key, "") or "") for key in ("title", "description"))
@@ -377,6 +382,8 @@ async def deliver(manager, messages, chat_id):
     caption = "\n".join(caption_parts).strip()
     extra = {"tg_message_ids": ids}
     text = caption
+    if tables:
+        extra["tg_rich_table"] = "\n".join(tables)
 
     # ── Classify media ──
     visuals = [m for m in messages if classify(m) == "visual"]

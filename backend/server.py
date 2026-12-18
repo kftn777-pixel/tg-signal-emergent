@@ -448,8 +448,12 @@ async def tg_analyze(chat_id: int, u: dict = Depends(get_current_user)):
 
 
 @api.get("/telegram/diagnose")
-async def tg_diagnose(chat_id: int, u: dict = Depends(get_current_user)):
-    """Blind-spot probe: recent messages with media kind, buttons, parse verdict and rejection reason."""
+async def tg_diagnose(chat_id: int, message_id: Optional[int] = Query(None, ge=1, le=2147483647), u: dict = Depends(get_current_user)):
+    """Read-only inspection. Never submit the message to the trade engine."""
+    from tg_rich import message_text, describe
+    from goodtrade import parse_table
+    uid = uid_of(u)
+    title = next((c.get("title", "") for c in (await get_settings(uid))["tg_channels"] if c["id"] == chat_id), "")
     from signal_parser import quick_parse, wide_pair, DIR_WORD, expiry_from_text
     tg = tg_for(uid_of(u))
     if not tg.authorized:
@@ -458,8 +462,12 @@ async def tg_diagnose(chat_id: int, u: dict = Depends(get_current_user)):
     async def fetch():
         from tg_media import classify, is_web_preview, is_sticker, is_gif, is_video, is_video_note, is_voice, is_audio, is_photo, is_image_doc
         out = []
-        async for m in tg.client.iter_messages(chat_id, limit=50):
-            text = getattr(m, "raw_text", None) or getattr(m, "message", None) or ""
+        opts = {"ids": [message_id]} if message_id else {"limit": 50}
+        async for m in tg.client.iter_messages(chat_id, **opts):
+            if not m or not getattr(m, "date", None) or (message_id and m.id != message_id):
+                continue
+            text = message_text(m)
+            info = describe(m)
             buttons = bool(getattr(m, "reply_markup", None))
             page = getattr(getattr(m, "media", None), "webpage", None)
             if is_photo(m) or is_image_doc(m):
@@ -480,26 +488,43 @@ async def tg_diagnose(chat_id: int, u: dict = Depends(get_current_user)):
                 kind = "файл"
             else:
                 kind = ""
-            q = quick_parse(text) if text else None
-            if q:
-                verdict, reason = "СИГНАЛ", f"{q['asset']} {q['direction']}"
+            if info["rich"]:
+                kind = "RichMessage" + (" + " + kind if kind else "")
+            issue = None
+            try:
+                q = parse_table(title, text, {}, expiry_from_text) or (quick_parse(text) if text else None)
+            except ValueError as exc:
+                issue, q = str(exc), None
+            if issue:
+                verdict, reason = "НЕ ДОЧИТАН", issue
+            elif q:
+                verdict, reason = "СИГНАЛ", f"{q['asset']} {'OTC' if q.get('otc') else ''} · {q['direction']} · вход {q.get('entry_time') or '—'} · экспирация {q.get('expiry_seconds') or '—'} с"
             elif text and DIR_WORD.search(text) and (wide_pair(text) or kind):
                 verdict, reason = "НЕ ДОЧИТАН", "текст не разобран — нужен ИИ/память канала"
+            elif info["rich"]:
+                verdict, reason = "НЕ ДОЧИТАН", "RichMessage без полной команды"
             elif kind:
                 verdict, reason = "МЕДИА", "читается через зрение/транскрипцию при доставке"
             else:
                 verdict, reason = "НЕ СИГНАЛ", "нет пары и направления"
-            out.append({"date": m.date.isoformat(), "id": m.id, "kind": kind, "buttons": buttons,
+            out.append({"date": m.date.isoformat(), "id": m.id, "kind": kind, "buttons": buttons, **info,
                         "text": str(text)[:500], "verdict": verdict, "reason": reason})
         return out
     try:
         msgs = await tg.guarded(fetch)
     except Exception as e:
         raise HTTPException(400, f"Не удалось прочитать сообщения: {e}")
+    if message_id:
+        previous = await db.signals.find_one(
+            {"user_id": uid, "channel_id": chat_id, "tg_message_ids": message_id},
+            {"_id": 0, "status": 1, "note": 1, "image_status": 1, "image_note": 1, "received_at": 1},
+            sort=[("received_at", -1)])
+        claimed = await db.tg_deliveries.find_one({"_id": f"{uid}:{chat_id}:{message_id}"}, {"_id": 1})
     counts = {"СИГНАЛ": 0, "НЕ ДОЧИТАН": 0, "МЕДИА": 0, "НЕ СИГНАЛ": 0}
     for m in msgs:
         counts[m["verdict"]] = counts.get(m["verdict"], 0) + 1
-    return {"messages": msgs, "counts": counts}
+    return {"messages": msgs, "counts": counts, "message_id": message_id,
+            "previous": previous if message_id else None, "claimed": bool(message_id and claimed)}
 
 
 @api.post("/telegram/logout")

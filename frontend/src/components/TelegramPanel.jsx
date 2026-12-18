@@ -134,21 +134,31 @@ function LoginForm({ settings, refresh }) {
 const TYPE_RU = { pair: "Пара сессии", open: "Сделка/перекрытие", plan: "План без сделки", stop: "Стоп/фиксация", other: "Прочее (ИИ)" };
 
 function DiagnoseButton({ c }) {
+  const [post, setPost] = useState("");
   const [res, setRes] = useState(null);
   const [busy, setBusy] = useState(false);
-  const run = async () => {
+  const run = async (id = "") => {
     setBusy(true);
-    const r = await call(() => api.get(`/telegram/diagnose?chat_id=${c.id}`));
+    const r = await call(() => api.get("/telegram/diagnose", { params: { chat_id: c.id, message_id: id || undefined } }));
     setBusy(false);
     if (r) setRes(r);
   };
   const VC = { "СИГНАЛ": "text-[#00E676]", "НЕ ДОЧИТАН": "text-[#FF9500]", "МЕДИА": "text-[#00B8D4]", "НЕ СИГНАЛ": "text-zinc-500" };
   return (
     <>
-      <button data-testid={`tg-channel-diagnose-${c.id}`} onClick={run} disabled={busy} title="Проверка чтения: как система видит последние сообщения канала" className="text-zinc-400 hover:text-white text-[10px] border border-zinc-800 px-1 h-6">{busy ? "..." : "Диагностика"}</button>
+      <button data-testid={`tg-channel-diagnose-${c.id}`} onClick={() => run()} disabled={busy} title="Проверка чтения: как система видит последние сообщения канала" className="text-zinc-400 hover:text-white text-[10px] border border-zinc-800 px-1 h-6">{busy ? "..." : "Диагностика"}</button>
       <Dialog open={!!res} onOpenChange={(o) => !o && setRes(null)}>
         <DialogContent className="rounded-sm bg-zinc-950 border-zinc-800 max-w-lg" data-testid="tg-diagnose-dialog">
           <DialogHeader><DialogTitle>Диагностика чтения «{c.title}»</DialogTitle></DialogHeader>
+          <div className="flex items-center gap-2">
+            <Input aria-label="Номер поста Telegram" placeholder="Номер поста" value={post} inputMode="numeric" onChange={e => setPost(e.target.value.replace(/\D/g, "").slice(0,10))} />
+            <Button disabled={busy || !Number(post) || Number(post)>2147483647} onClick={() => run(post)}>Проверить</Button>
+            <Button disabled={busy} variant="outline" onClick={() => run()}>50 последних</Button>
+          </div>
+          <p className="text-xs text-zinc-400">Проверка текста и структуры без отправки ордеров и повторного чтения изображений через ИИ.</p>
+          {res?.message_id && <div className="text-xs text-cyan-300 break-words">
+            Пост №{res.message_id} · {res.previous ? ["В истории", res.previous.status, res.previous.note, res.previous.image_status, res.previous.image_note].filter(Boolean).join(" · ") : res.claimed ? "Есть отметка получения, записи сигнала нет" : "В истории нет подтверждения получения"}
+          </div>}
           {res && (
             <div className="flex flex-col gap-2 text-xs">
               <div className="flex flex-wrap gap-2">
@@ -160,18 +170,19 @@ function DiagnoseButton({ c }) {
                 {res.messages.map((m) => (
                   <div key={m.id} className="p-2">
                     <div className="flex items-center gap-2 text-[10px] text-zinc-500">
-                      <span>{new Date(m.date).toLocaleString()}</span>
+                      <span>№{m.id} · {new Date(m.date).toLocaleString()}</span>
                       {m.kind && <span>· {m.kind}</span>}
                       {m.buttons && <span>· кнопки</span>}
                       <span className={`ml-auto font-semibold ${VC[m.verdict] || ""}`}>{m.verdict}</span>
                     </div>
+                    <div className="text-[11px] text-zinc-400 break-words">{[m.plain && "Текст", m.media_type, m.album && "Альбом", ...(m.blocks || []), m.supports_rich === false && "Клиент не передал поле rich_message"].filter(Boolean).join(" · ")}</div>
                     {m.text ? <div className="text-[11px] text-zinc-300 whitespace-pre-wrap break-words mt-1 line-clamp-4">{m.text}</div> : <div className="text-[11px] text-zinc-500 mt-1">(текста нет)</div>}
                     <div className="text-[10px] text-zinc-500 mt-1">{m.reason}</div>
                   </div>
                 ))}
-                {res.messages.length === 0 && <div className="p-2 text-zinc-500">Последние 50 сообщений не найдены</div>}
+                {res.messages.length === 0 && <div className="p-2 text-zinc-500">{res.message_id ? "Пост недоступен в этом канале" : "Сообщения не найдены"}</div>}
               </div>
-              <p className="text-[10px] text-zinc-500 leading-snug">Перешлите пример сообщения из группы «НЕ ДОЧИТАН» или «НЕ СИГНАЛ», которое по-вашему является сигналом, — по нему можно доучить распознавание.</p>
+              <p className="text-[10px] text-zinc-500 leading-snug">Оценка текста сейчас может отличаться от результата при получении сообщения.</p>
             </div>
           )}
         </DialogContent>

@@ -256,7 +256,8 @@ class TelegramManager:
             return
         message = messages[0]
         message_text = getattr(message, "raw_text", None) or getattr(message, "message", None)
-        if not message_text and not any(has_media(m) for m in messages):
+        from tg_rich import extract, is_table
+        if not message_text and not any(has_media(m) or is_table(extract(m)) for m in messages):
             markup = bool(getattr(message, "reply_markup", None))
             media = getattr(message, "media", None)
             preview = bool(getattr(media, "webpage", None))
@@ -291,7 +292,7 @@ class TelegramManager:
         for chat_id in list(self.channels):
             try:
                 async for message in c.iter_messages(chat_id, limit=HISTORY_REPLAY_LIMIT):
-                    if getattr(message, "raw_text", None) or getattr(message, "message", None) or getattr(message, "media", None):
+                    if getattr(message, "raw_text", None) or getattr(message, "message", None) or getattr(message, "media", None) or getattr(message, "rich_message", None):
                         await self._deliver_messages([message], chat_id)
             except asyncio.CancelledError:
                 raise

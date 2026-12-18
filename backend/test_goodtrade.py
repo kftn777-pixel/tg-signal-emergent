@@ -10,6 +10,20 @@ class GoodTradeTest(unittest.TestCase):
     def parse(self, text=CARD, **sig):
         return parse_table("GOODTRADE SIGNALS", text, sig, expiry_from_text)
 
+    def test_telegram_table(self):
+        from types import SimpleNamespace as N
+        from tg_rich import message_text, is_table
+        rows = [N(cells=[N(text=N(text=k)), N(text=N(texts=[N(text=v)]))])
+                for k, v in [("Валютная пара", "BHD/CNY OTC"), ("Время", "08:00 МСК"),
+                             ("Направление", "Покупка"), ("Экспирация", "1 минута"),
+                             ("Перекрытие", "до 3x")]]
+        msg = N(raw_text="", rich_message=N(blocks=[N(rows=rows)]))
+        text = message_text(msg)
+        self.assertTrue(is_table(text))
+        self.assertEqual(self.parse(text), dict(is_signal=True, asset="BHDCNY", otc=True,
+                         entry_time="08:00", direction="call", expiry_seconds=60))
+        self.assertEqual(message_text(N(message="обычный текст")), "обычный текст")
+
     def test_table(self):
         self.assertEqual(self.parse(), dict(is_signal=True, asset="CHFNOK", otc=True,
                          entry_time="14:30", direction="put", expiry_seconds=300))
