@@ -25,7 +25,7 @@ def is_session_ch(ch):
 async def history(uid, cid):
     since = iso(now() - timedelta(hours=24))
     docs = await db.signals.find({"user_id": uid, "channel_id": cid, "received_at": {"$gte": since}},
-        {"_id": 0, "id": 1, "received_at": 1, "text": 1, "parsed": 1, "note": 1, "status": 1}
+        {"_id": 0, "id": 1, "received_at": 1, "text": 1, "tg_message_ids": 1, "parsed": 1, "note": 1, "status": 1}
         ).sort("received_at", -1).to_list(20000)
     return sessions(list(reversed(docs)), now().timestamp(), GAP)
 
@@ -45,7 +45,7 @@ async def build(uid, cid, batch, s, automatic=False):
                      {"signal_id": None, "opened_at": {"$gte": batch[0]["received_at"], "$lte": iso(datetime.fromtimestamp(end + 120, timezone.utc))}}]}
     orders = await db.trades.find(query, {"_id": 0, **{k: 1 for k in (
         "signal_id", "opened_at", "asset", "overlap", "direction", "account", "status",
-        "broker_entry", "broker_exit", "closed_at", "profit", "result", "expiry", "po_trade_id", "error")}}).sort("opened_at", 1).to_list(20000)
+        "amount", "broker_entry", "broker_exit", "closed_at", "profit", "result", "expiry", "po_trade_id", "error")}}).sort("opened_at", 1).to_list(20000)
     if automatic and (
         (now().timestamp() < end + 5*3600 and any(o.get("status") in ("open", "reconciling") for o in orders)) or
         (now().timestamp() < end + 300 and any(m.get("status") in ("executing", "waiting") for m in batch)) or
@@ -64,8 +64,14 @@ async def build(uid, cid, batch, s, automatic=False):
                     t["candle"], _, _ = candle_result(cs, t["direction"], int(t["ts"]), t["expiry"])
         except Exception as exc:
             log.info("session candles unavailable: %s", type(exc).__name__)
+    from session_context import analyse, explain
+    plans = analyse(batch, trades, tz)
     rows = compare(trades, orders, depths)
     parts = render(title, rows, tz, start, end)
+    if parts:
+        notes = explain(plans, trades, tz)
+        for i in range(0, len(notes), 6):
+            parts.insert(-1, "Условия следующей свечи · номера сообщений\n" + "\n".join(notes[i:i+6]))
     if automatic and parts and (_chan(s, cid) or {}).get("learn") is not False:
         try:
             from session_learning import update

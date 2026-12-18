@@ -27,6 +27,7 @@ def sessions(messages, current, gap=2400):
 
 def reconstruct(messages, tz):
     from session_parser import parse_session, parse_report
+    from session_context import IF, NEXT
     from signal_parser import quick_parse
     from recon import _at
     trades, stages, pair = [], {}, None
@@ -36,11 +37,14 @@ def reconstruct(messages, tz):
             continue
         dt = datetime.fromisoformat(m["received_at"]).astimezone(tz)
         p = m.get("parsed") or {}
-        sp = parse_session(text) or {}
+        head = IF.split(text, 1)[0].strip()
+        if not head or NEXT.search(head) and not re.search(r"открыл",head,re.I):
+            continue
+        sp = parse_session(head) or {}
         if sp.get("type") == "pair":
             pair = (sp["asset"], sp.get("otc"))
         if not p.get("is_signal"):
-            p = quick_parse(text) or {}
+            p = quick_parse(head) or {}
         if not p.get("is_signal") and sp.get("type") != "open":
             report = parse_report(text)
             if report:
@@ -114,6 +118,11 @@ def render(title, rows, tz, start, end):
             return "—"
         kind = "П" + str(x["stage"]) if x["stage"] else "В"
         return ("~" if x.get("estimated") or ("opened_at" in x and not x.get("broker_entry")) else "") + clock(x["ts"]) + ("↑" if x["direction"] == "call" else "↓") + kind
+    def symbol(x):
+        if not x:
+            return "—"
+        a = x["asset"].upper().replace("_OTC", " OTC")
+        return re.sub(r"^([A-Z]{3})([A-Z]{3})(?= |$)", r"\1/\2", a)
     def result(v):
         return {"win": "плюс", "loss": "минус", "draw": "ничья", "open": "открыта",
                 "reconciling": "сверка", "error": "ошибка"}.get(v, "нет данных")
@@ -123,7 +132,7 @@ def render(title, rows, tz, start, end):
     end = max([end] + [t["ts"]+t["expiry"] for t,o,_ in rows if t] + [o.get("exit") or o["ts"] for t,o,_ in rows if o])
     header = (f"📊 {clean(title)} · {datetime.fromtimestamp(start, tz):%d.%m.%Y %H:%M}–"
               f"{datetime.fromtimestamp(end, tz):%H:%M} · {tz}\n"
-              "В — вход, П1/П2 — перекрытия. ~ время получения сигнала.\n"
+              "В — вход, П1/П2 — перекрытия. Под выходом — пара и сумма ставки. ~ у трейдера — время получения.\n"
               "Вторая строка — выход. У трейдера расчёт по экспирации, у нас ~ журнал вместо PO. Δ в секундах, + позже.\n")
     cols = " №  Трейдер       Мы               Δ с"
     parts, page, details = [], [], []
@@ -141,7 +150,10 @@ def render(title, rows, tz, start, end):
         left = ("~" if t and t["estimated"] else "") + clock(planned) if planned else "—"
         right = ("" if o.get("broker_exit") else "~") + clock(actual) if actual else "—"
         line += f"\nвых {left:13} {right:13} {close_diff:>6}"
-        info = [f"#{i} {(t or o)['asset']} · {(t or o).get('expiry') or '?'} с"]
+        ours = f"{o['amount']:.2f}" if o and o.get("amount") is not None else "—"
+        theirs = (t or {}).get("stake") or "—"
+        line += f"\n    {symbol(t):13} {symbol(o):13}\nсум {theirs:13} {ours:13}"
+        info = [f"#{i} {symbol(t or o)} · {(t or o).get('expiry') or '?'} с"]
         if t:
             info.append("трейдер " + result(t.get("reported")))
             if t.get("candle"):
@@ -166,7 +178,7 @@ def render(title, rows, tz, start, end):
         else:
             info.append("нет входа · " + clean(t["why"]))
         detail = " · ".join(info)
-        if page and (len(page) >= 10 or sum(map(len, details + page)) + len(detail) + len(line) > 2600):
+        if page and (len(page) >= 8 or sum(map(len, details + page)) + len(detail) + len(line) > 2600):
             flush()
         page.append(line)
         details.append(detail)

@@ -80,3 +80,51 @@ class Comparison(unittest.TestCase):
         self.assertIn("REAL", summary)
         self.assertIn("+8.00",summary)
         self.assertIn("-4.00",summary)
+
+    def test_conditions(self):
+        from session_context import analyse, explain
+        seq = self.batch[:2]+[msg(3,"08:00:10","Если плюс, на следующей свече вверх"),
+              msg(4,"08:00:15","Если минус"), msg(5,"08:00:17","перекрытие"),
+              msg(6,"08:00:20","в 08:01 вниз"), self.batch[-1]]
+        trades = reconstruct(seq,TZ)
+        self.assertEqual(len(trades),2)
+        trades[0]["reported"]="loss"
+        plans=analyse(seq,trades,TZ)
+        self.assertEqual(plans[0]["branches"]["win"]["dir"],"call")
+        self.assertIn("совпало",explain(plans,trades,TZ)[0])
+        self.assertIn("№4,5,6",explain(plans,trades,TZ)[0])
+
+    def test_cancel(self):
+        from session_context import analyse, explain
+        for cancel in ("отмена", "стоп", "USD/JPY"):
+            seq=self.batch[:2]+[msg(3,"08:00:12","если минус, перекрытие вниз"),msg(4,"08:00:30",cancel)]
+            plans=analyse(seq,self.t,TZ)
+            self.assertIn("отмена",explain(plans,self.t,TZ)[0])
+
+    def test_amount(self):
+        from session_context import analyse, stake
+        self.assertIsNone(stake("перекрытие до 3x, экспирация 1 минута"))
+        self.assertIsNone(stake("ставка 08:01"))
+        self.batch[1]["text"]+=" ставка 15,50 USD"
+        analyse(self.batch,self.t,TZ)
+        page=render("test",compare(self.t,[order(1,"08:00:02",amount=25)],{}),TZ,0,600)[0]
+        self.assertIn("EUR/USD OTC",page)
+        self.assertIn("15.50USD",page)
+        self.assertIn("25.00",page)
+
+    def test_no_late_plan(self):
+        from session_context import analyse
+        self.assertFalse(analyse(self.batch[:2]+[msg(3,"08:01:01","если плюс вверх")],self.t,TZ))
+
+    def test_conflict(self):
+        from session_context import analyse, explain
+        seq=self.batch[:2]+[msg(3,"08:00:10","если плюс вверх"),msg(4,"08:00:15","если плюс вниз")]
+        plans=analyse(seq,self.t,TZ)
+        self.assertIn("неясно",explain(plans,self.t,TZ)[0])
+
+    def test_conditional_stop(self):
+        from session_context import analyse
+        seq=self.batch[:2]+[msg(3,"08:00:10","если плюс вверх"),msg(4,"08:00:15","если минус стоп")]
+        plan=analyse(seq,self.t,TZ)[0]
+        self.assertTrue(plan["branches"]["loss"]["stop"])
+        self.assertNotIn("cancel",plan)
