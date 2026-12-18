@@ -9,8 +9,21 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import VolBars from "@/components/VolBars";
 import ChannelCharts from "@/components/chart/ChannelCharts";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
+
+import { volatilityChartRows, volatilityPath } from "@/components/chart/volatilityTrace.mjs";
+
+const VOL_TRACES = [
+  { key: "vol_trade_otc", label: "OTC · по сделкам", color: "#22D3EE", source: "trade", maxGap: 30, dash: "5 3" },
+  { key: "vol_trade_market", label: "Не-OTC · по сделкам", color: "#A1A1AA", source: "trade", maxGap: 30, dash: "5 3" },
+  { key: "vol_background_otc", label: "OTC · фоновая", color: "#C084FC", source: "background", maxGap: 3 },
+  { key: "vol_background_market", label: "Не-OTC · фоновая", color: "#E4E4E7", source: "background", maxGap: 3 },
+];
+const VOL_LABELS = Object.fromEntries(VOL_TRACES.map(({ key, label }) => [key, label]));
+const volDot = ({ cx, cy, index, stroke }) => Number.isFinite(cx) && Number.isFinite(cy)
+  ? <circle key={index} cx={cx} cy={cy} r={1.4} fill={stroke} />
+  : null;
 
 const chkDot = ({ cx, cy, payload, index }) => (payload.chk
   ? <circle key={index} cx={cx} cy={cy} r={2.6} fill={payload.chk === "ok" ? "#00E676" : "#FF3B30"} stroke="#09090b" strokeWidth={0.6} />
@@ -69,6 +82,8 @@ export default function VirtualDemo({ stats, settings, refresh }) {
   const [shade, setShade] = useState(true);
   const [stopOn, setStopOn] = useState(false);
   const [stopLvl, setStopLvl] = useState("");
+  const [showTradeVol, setShowTradeVol] = useState(true);
+  const [showBackgroundVol, setShowBackgroundVol] = useState(true);
   const [rec, setRec] = useState(null);
   const set = settings || stats?.settings;
   useEffect(() => {
@@ -93,7 +108,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       apply: r.level,
     });
   };
-  const eq = stats?.equity || [];
+  const eq = useMemo(() => volatilityChartRows(stats?.equity || []), [stats?.equity]);
   const otcNow = stats?.otc_volatility;
   const activeLevel = stopLvl !== "" && !Number.isNaN(parseFloat(stopLvl)) ? parseFloat(stopLvl) : null;
   const chs = byCh ? Object.entries(stats?.channels || {}) : [];
@@ -139,6 +154,13 @@ export default function VirtualDemo({ stats, settings, refresh }) {
         <label className="flex items-center gap-1.5">Фон: удачные часы и дни <Switch data-testid="equity-shade" checked={shade} onCheckedChange={setShade} className="scale-75 data-[state=checked]:bg-[#00E676]" /></label>
         {byCh && chs.length > 0 && <span className="text-[10px] text-zinc-500">Когда сигналы идут сразу от нескольких каналов, линия «Фикс.» делится: каждая ветка — баланс + результат своего канала; сходятся, когда остаётся один канал.</span>}
       </div>
+      <div className="flex flex-wrap gap-4 text-[11px] text-zinc-400 mb-1">
+        <label className="flex items-center gap-1.5">По сделкам <Switch data-testid="vol-trade-switch" checked={showTradeVol} onCheckedChange={setShowTradeVol} /></label>
+        <label className="flex items-center gap-1.5">Фоновая (≈1 мин) <Switch data-testid="vol-background-switch" checked={showBackgroundVol} onCheckedChange={setShowBackgroundVol} /></label>
+        {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, label, color }) => (
+          <span key={key} style={{ color }}>{label}</span>
+        ))}
+      </div>
       <div className="h-64 border border-zinc-800 p-2" data-testid="equity-chart">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={eq} syncId="equity">
@@ -151,8 +173,8 @@ export default function VirtualDemo({ stats, settings, refresh }) {
             {stopAreas(eq, stats?.otc_stop_intervals, dom)}
             <Tooltip
               contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
-              formatter={(v, name) => [name === "vol_otc" || name === "vol_market" ? `${fmt(v, 3)}%` : `${fmt(v)}`, name === "vol_otc" ? "Волатильность OTC" : name === "vol_market" ? "Волатильность не-OTC" : names[name] || name]}
-              labelFormatter={(l) => `Терминал: ${terminalTick(eq, stats?.time_stats?.tz, l)} · сделка #${l}`}
+              formatter={(v, name) => [VOL_LABELS[name] ? `${fmt(v, 3)}%` : `${fmt(v)}`, VOL_LABELS[name] || names[name] || name]}
+              labelFormatter={(l) => `Терминал: ${terminalTick(eq, stats?.time_stats?.tz, l)}${eq[l]?.vol_source === "background" ? " · фоновый замер" : ""}`}
             />
             {Object.keys(STRATEGY_LABELS).map((k) => (
               <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={STRATEGY_COLORS[k]} dot={k === "fixed" ? chkDot : false} strokeWidth={1.5} isAnimationActive={false} />
@@ -161,12 +183,14 @@ export default function VirtualDemo({ stats, settings, refresh }) {
               <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false}
                 label={endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length])} />
             ))}
-            <Line yAxisId="vol" type="monotone" dataKey="vol_otc" name="vol_otc" stroke="#22D3EE" strokeWidth={1} strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
+            {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, color, source, maxGap, dash }) => (
+              <Line key={key} yAxisId="vol" dataKey={key} stroke={color} strokeWidth={1.2} dot={volDot} isAnimationActive={false}
+                shape={({ points }) => <path d={volatilityPath(points, source, maxGap * 60_000)} fill="none" stroke={color} strokeWidth={1.2} strokeDasharray={dash} />} />
+            ))}
             {stopOn && stopLvl && !Number.isNaN(parseFloat(stopLvl)) && (
               <ReferenceLine yAxisId="vol" data-testid="otc-stop-line" y={parseFloat(stopLvl)} stroke="#FF3B30" strokeDasharray="5 3" strokeWidth={1}
                 label={{ value: "стоп OTC", fill: "#FF3B30", fontSize: 9, position: "insideTopRight" }} />
             )}
-            <Line yAxisId="vol" type="monotone" dataKey="vol_market" name="vol_market" stroke="#A1A1AA" strokeWidth={1} strokeDasharray="3 2" strokeOpacity={0.72} dot={false} connectNulls isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </div>

@@ -851,9 +851,10 @@ async def stats(u: dict = Depends(get_current_user)):
                     equity[-1].update(m["pre"])
                 carry = m["vals"]
             pt = {"n": len(equity), "time": r["closed_at"], **chartx.tags(r, tz), **cur, **carry, **vbar["by_id"].get(r["id"], {})}
-            if r.get("vol"):
+            if (r.get("vol") or {}).get("bbw") is not None:
                 vol_key = "vol_otc" if str(r.get("asset") or "").lower().endswith("_otc") else "vol_market"
-                pt[vol_key] = round(float(r["vol"].get("bbw") or 0), 5)
+                pt[vol_key] = round(float(r["vol"]["bbw"]), 5)
+                pt["vol_source"] = "trade"
             cc = r.get("candle_check") or {}
             if r["strategy"] == "fixed" and cc.get("res"):
                 pt["chk"] = "ok" if cc.get("agree") else "bad"
@@ -888,15 +889,15 @@ async def stats(u: dict = Depends(get_current_user)):
         for pt in equity:
             while si < len(samples) and samples[si]["at"] < (pt.get("time") or ""):
                 smp = samples[si]
-                merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
+                merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_source": "background", "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
                 si += 1
-            last_bal = {k: v for k, v in pt.items() if k not in ("n", "time")}
+            last_bal = {k: v for k, v in pt.items() if k not in ("n", "time", "vol_source", "vol_otc", "vol_market")}
             merged.append({**pt, "n": len(merged)})
         for smp in samples[si:]:
-            merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
+            merged.append({"n": len(merged), "time": smp["at"], **chartx.tags({"closed_at": smp["at"]}, tz), **last_bal, "vol_source": "background", "vol_otc": smp.get("otc"), "vol_market": smp.get("market")})
         equity = merged
     if otc_plot or market_now:
-        live = {"n": len(equity), "time": iso(), **cur, **carry}
+        live = {"n": len(equity), "time": iso(), **cur, **carry, "vol_source": "live"}
         if otc_plot and otc_plot.get("bbw") is not None:
             live["vol_otc"] = round(float(otc_plot["bbw"]), 5)
         if market_now and market_now.get("bbw") is not None:

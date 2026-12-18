@@ -1,0 +1,31 @@
+// The source tags are explicit; the closing time does not identify a sample's source.
+export function volatilityChartRows(rows) {
+  return rows.map((row) => {
+    const source = row.vol_source;
+    if (source !== "trade" && source !== "background") return row;
+    return {
+      ...row,
+      [`vol_${source}_otc`]: row.vol_otc ?? null,
+      [`vol_${source}_market`]: row.vol_market ?? null,
+    };
+  });
+}
+
+// Skip unrelated equity/strategy points. Missing measurements and long elapsed
+// gaps break the corresponding trace, rather than producing a false trend.
+export function volatilityPath(points, source, maxGapMs) {
+  const commands = [];
+  let previous = null;
+  for (const { x, y, payload } of points ?? []) {
+    if (payload?.vol_source !== source) continue;
+    const at = Date.parse(payload.time);
+    if (!Number.isFinite(y)) {
+      if (source === "background") previous = null;
+      continue;
+    }
+    const join = previous !== null && Number.isFinite(at) && at >= previous && at - previous <= maxGapMs;
+    commands.push(`${join ? "L" : "M"}${x},${y}`);
+    previous = Number.isFinite(at) ? at : null;
+  }
+  return commands.join(" ");
+}
