@@ -271,10 +271,22 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "error", "note": sig.get("image_error", "")}
         # Image failed but we have caption text — log error but proceed with text parsing
         await set_signal(sig["id"], image_note=sig.get("image_error", "Ошибка чтения изображения"))
+    from goodtrade import parse_table
+    try:
+        table = parse_table(title, text, sig, expiry_from_text) if sig["source"] == "telegram" else None
+        if table and not known_asset(table["asset"]):
+            raise ValueError("неизвестная пара")
+    except ValueError as exc:
+        _clear_partial(uid, sig, ch)
+        note = f"GoodTrade: {exc}"
+        await set_signal(sig["id"], status="skipped", note=note)
+        return {**sig, "status": "skipped", "note": note}
+    if table:
+        _clear_partial(uid, sig, ch)
     pair = sig.get("image_pair")
     if pair:
         await ensure_pair(uid, sig, ch, pair["asset"], pair["otc"])
-    if sig.get("image_context_only"):
+    if sig.get("image_context_only") and not table:
         # Image with pair but no direction → context only (session pair set)
         # Image with pair AND direction → already has signal_text, won't be image_context_only
         note = f"Изображение прочитано: пара {pair['asset']}{' OTC' if pair['otc'] else ''}" if pair else "Изображение прочитано: команды входа нет"
@@ -283,9 +295,9 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     mode = (ch or {}).get("parse_mode", "auto")
     viewer = sig["source"] == "youtube" and sig.get("staff") is False
     has_visual = sig.get("image_status") == "read"
-    rp = parse_report(text) if chat_id is not None and not viewer and not has_visual else None
+    rp = parse_report(text) if chat_id is not None and not viewer and not has_visual and not table else None
     prev = await attach_report(uid, sig, rp, s) if rp else None
-    card = quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None
+    card = table or (quick_parse(text) if STRUCTURED_SIGNAL_RX.search(text) else None)
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
     partial = None
     if sp and sp["type"] == "pair":
@@ -312,7 +324,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "ignored", "note": note}
     if sp:
         return await handle_session(uid, sig, sp, s, ch)
-    if not partial:
+    if not partial and not table:
         partial = await _merge_partial(uid, sig, ch, text)
     if partial:
         if partial.get("parsed"):
@@ -320,7 +332,7 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         else:
             return partial["result"]
     import recon
-    if recon.candle_sync(ch) and (sig["source"] == "telegram" or (sig["source"] == "youtube" and sig.get("origin") not in ("voice", "video"))):
+    if not table and recon.candle_sync(ch) and (sig["source"] == "telegram" or (sig["source"] == "youtube" and sig.get("origin") not in ("voice", "video"))):
         import ahead
         try:
             asp = await ahead.read(uid, chat_id, text, s["signal_tz"])
@@ -344,7 +356,9 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         await set_signal(sig["id"], status="ignored", note="Сессионный режим: сообщение не распознано")
         return {**sig, "status": "ignored"}
     try:
-        if partial:
+        if table:
+            parsed = table
+        elif partial:
             pass
         else:
             import chmodel
