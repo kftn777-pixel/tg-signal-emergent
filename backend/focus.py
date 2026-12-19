@@ -11,6 +11,16 @@ router = APIRouter(prefix="/api/focus")
 _cache: dict = {}
 TTL = 3
 
+# REAL-виртуальная сверка по стратегии DEMO. Подключается здесь, чтобы не менять большие engine.py и server.py:
+# server.py уже делает `app.include_router(focus.router)`, поэтому эндпоинты /api/real-shadow вешаем на тот же router.
+try:
+    import real_shadow
+    real_shadow.install()
+    router.routes.extend(real_shadow.router.routes)
+except Exception:  # noqa: BLE001 — при любой ошибке остаётся прежнее поведение (фиксированная ставка)
+    import logging
+    logging.getLogger("focus").exception("real_shadow не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)
