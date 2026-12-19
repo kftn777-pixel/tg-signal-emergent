@@ -18,20 +18,32 @@ import { playSignalAlert, requestSignalAlerts, showSignalNotification } from "@/
 
 function useDashboard() {
   const [data, setData] = useState({ status: null, settings: null, signals: null, trades: [], stats: null, channels: [] });
-  const refresh = useCallback(async () => {
+  const ticks = useRef(0);
+  // Stats carry the whole equity/volatility history and re-render every chart; poll them far less often than
+  // the light endpoints. Manual refresh() (after a user action) still reloads everything.
+  const load = useCallback(async (heavy) => {
     try {
-      const keys = ["status", "settings", "signals", "trades", "stats", "channels"];
-      const res = await Promise.allSettled(["/status", "/settings", "/signals", "/trades", "/stats", "/stats/channels"].map((u) => api.get(u)));
-      setData((prev) => Object.fromEntries(keys.map((k, i) => [k, res[i].status === "fulfilled" ? res[i].value.data : prev?.[k]])));
+      const all = [["status", "/status"], ["settings", "/settings"], ["signals", "/signals"], ["trades", "/trades"], ["stats", "/stats"], ["channels", "/stats/channels"]];
+      const list = heavy ? all : all.filter(([k]) => k !== "stats" && k !== "channels");
+      const res = await Promise.allSettled(list.map(([, u]) => api.get(u)));
+      setData((prev) => {
+        const next = { ...prev };
+        list.forEach(([k], i) => { if (res[i].status === "fulfilled") next[k] = res[i].value.data; });
+        return next;
+      });
     } catch (e) {
       console.error(e);
     }
   }, []);
+  const refresh = useCallback(() => load(true), [load]);
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 3000);
+    load(true);
+    const t = setInterval(() => {
+      ticks.current += 1;
+      load(ticks.current % 5 === 0);
+    }, 3000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [load]);
   return { ...data, refresh };
 }
 
