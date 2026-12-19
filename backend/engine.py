@@ -44,7 +44,7 @@ def next_mg_step(step: int, result: str, max_steps: int) -> int:
     if result == "win":
         return 0
     if result == "loss":
-        return 0 if step + 1 > max_steps else step + 1
+        return 0 if step + 1 >= max_steps else step + 1
     return step
 
 
@@ -394,8 +394,8 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "ignored", "parsed": parsed}
         mult = s["mg_multiplier"] if manual(s, ch) else parsed.get("multiplier") or s["mg_multiplier"]
         depth = ((prev["parsed"].get("overlap") or {}).get("depth") or 0) + 1
-        if depth > s["max_overlaps"]:
-            note = f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено"
+        if depth > signal_depth_limit(s, ch):
+            note = f"Лимит шагов перекрытия ({signal_depth_limit(s, ch)}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed={**parsed, "depth": depth}, note=note)
             return {**sig, "status": "skipped", "note": note}
         p = {**prev["parsed"], "entry_time": None, "overlap": {"prev_signal_id": prev["id"], "multiplier": mult, "depth": depth}}
@@ -548,8 +548,8 @@ async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, 
     step = 0
     if overlap and sess.get("last_signal_id"):
         step = sess.get("step", 0) + 1
-        if step > s["max_overlaps"]:
-            note = f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено"
+        if step > signal_depth_limit(s, ch):
+            note = f"Лимит шагов перекрытия ({signal_depth_limit(s, ch)}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed=p, note=note)
             return {**sig, "status": "skipped", "note": note}
         p["overlap"] = {"prev_signal_id": sess["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}
@@ -842,8 +842,8 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         step = 0
         if plan.get("overlap"):
             step = cur_s.get("step", 0) + 1
-            if step > s["max_overlaps"]:
-                await set_signal(sig["id"], status="skipped", decide=dec, note=f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено")
+            if step > signal_depth_limit(s, ch):
+                await set_signal(sig["id"], status="skipped", decide=dec, note=f"Лимит шагов перекрытия ({signal_depth_limit(s, ch)}) — пропущено")
                 return
         br = {"direction": plan["direction"], **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
                                                  if plan.get("overlap") and cur_s.get("last_signal_id") else {})}
@@ -1262,6 +1262,58 @@ async def daily_guard(uid: str, s: dict, acc_id: str = None):
     return None
 
 
+def series_size(s, ch):
+    if (ch or {}).get("mg_own"):
+        return max(1, int(ch.get("mg_steps") if ch.get("mg_steps") is not None else 3))
+    if s.get("strategy", "").endswith("martingale"):
+        return max(1, int(s["mg_max_steps"]))
+    return 0
+
+
+def signal_depth_limit(s, ch):
+    # Explicit trader multipliers must never compound beyond one ladder.
+    size = series_size(s, ch)
+    return size - 1 if size and s["max_overlaps"] else s["max_overlaps"]
+
+
+def consecutive_losses(rows, size):
+    losses = 0
+    for row in rows:
+        if row.get("series_size") != size or row["result"] != "loss":
+            break
+        losses += 1
+    return losses
+
+
+async def series_guard(uid, ctx, s, acc, account):
+    ch = ctx.get("ch")
+    size = series_size(s, ch)
+    limit = int(s["max_overlaps"])
+    if not size or not limit or bypass(s, "loss_streak"):
+        return False
+    current = await get_settings(uid)
+    cid = ctx["channel_id"]
+    active = block_active(current)
+    if active and str(cid) not in active.get("unlocked", []):
+        return True
+    since = dict(current.get("streak_since") or {})
+    query = {"user_id": uid, "channel_id": cid, "kind": "pocket", "status": "closed",
+             "account": account, "po_acc": acc["id"] if acc else {"$exists": False},
+             "opened_at": {"$gt": since.get(str(cid), "")}, "result": {"$in": ["loss", "win"]}}
+    threshold = size * limit
+    rows = await db.trades.find(query, {"result": 1, "series_size": 1}).sort("closed_at", -1).to_list(threshold)
+    if consecutive_losses(rows, size) < threshold:
+        return False
+    t = now()
+    hours = float(s.get("loss_block_hours") or 24)
+    since[str(cid)] = iso(t)
+    block = {"at": iso(t), "until": iso(t + timedelta(hours=hours)), "hours": hours,
+             "n": threshold, "series": limit, "channel_id": str(cid), "title": ctx["channel"], "unlocked": []}
+    await update_settings(uid, {"loss_block": block, "streak_since": since})
+    await send_tg(uid, f"⛔ {ctx['channel']} · {account} · проиграно серий подряд {limit} × {size}. Пауза всех каналов на {hours:g} ч.")
+    return True
+
+
 def block_active(s: dict):
     b = s.get("loss_block") or {}
     return b if b.get("until") and b["until"] > iso() else None
@@ -1396,12 +1448,15 @@ async def run_real(ctx: dict, p: dict, s: dict):
             thr = int(ch.get("snap_threshold") or 70)
             if g["p_loss"] > thr:
                 return f"Снимок графика: вероятность проигрыша {g['p_loss']}% > {thr}% — реальная сделка не открыта ({g['why']})"
-    chmg = bool(ch and ch.get("mg_own")) and not p.get("overlap")
+    chmg = bool(ch and ch.get("mg_own"))
     mg_key = f"{acc['id'] if acc else 'main'}:{ctx['channel_id']}"
     step = int((s.get("ch_mg_steps") or {}).get(mg_key, 0)) if chmg else acc.get("mg_step", 0) if acc else s.get("real_mg_step", 0)
+    size = series_size(s, ch)
+    if size and step >= size:
+        step = 0
     if p.get("manual_amount"):
         amount = round(min(p["manual_amount"], balance), 2)
-    elif chmg:
+    elif chmg and not p.get("overlap"):
         amount = round(min(max(1.0, balance * float(ch.get("mg_pct") or 1) / 100 * float(ch.get("mg_mult") or 2) ** step) * ctx["mult"], balance), 2)
     elif p.get("overlap"):
         amount = await overlap_amount(uid, p, "pocket", None, balance)
@@ -1417,7 +1472,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
         await asyncio.sleep(delay)
         await set_signal(ctx["sig_id"], note="")
     t = {**base_trade(ctx, p, "pocket", "percent_martingale" if chmg else s["strategy"], amount, step if chmg or s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
-         "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
+         "series_size": size, "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
     await db.trades.insert_one(dict(t))
     if delay > 0:
         vt = await db.trades.find_one({"user_id": uid, "signal_id": ctx["sig_id"], "kind": "virtual", "shadow": {"$ne": True}}, {"_id": 0, "opened_at": 1})
@@ -1433,6 +1488,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
                 raise PlacementPaused("Восстановление или пауза автоторговли — заявка не отправлена")
             if await pending_channel(uid, ctx["channel_id"]):
                 raise PlacementPaused("Неподтверждённая заявка канала — новый вход приостановлен")
+            if await series_guard(uid, ctx, s, acc, po.account):
+                raise PlacementPaused("Пауза после проигранной серии")
             trade_id = await place_any(po, p, amount, t["id"])
             # Record broker identity before releasing the recovery/placement lock, not after slow analytics.
             await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id}})
@@ -1476,14 +1533,15 @@ async def run_real(ctx: dict, p: dict, s: dict):
     await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "closed", "result": res, "profit": profit, "closed_at": iso(), "balance_after": bal_after}})
     if res == "loss":
         await check_streak(uid, ctx["ch"], s)
+        await series_guard(uid, ctx, s, acc, po.account)
     if s["notify_pocket"]:
         await notify_pocket(uid, {**t, "result": res, "profit": profit}, balance + profit)
     if chmg:
         steps = dict((await get_settings(uid)).get("ch_mg_steps") or {})
-        steps[mg_key] = next_mg_step(step, res, int(ch.get("mg_steps") or 3))
+        steps[mg_key] = next_mg_step(step, res, size)
         await update_settings(uid, {"ch_mg_steps": steps})
     elif s["strategy"].endswith("_martingale") or s["strategy"] == "martingale":
-        nxt = next_mg_step(step, res, s["mg_max_steps"]) if not p.get("overlap") else 0 if res == "win" else None
+        nxt = next_mg_step(step, res, s["mg_max_steps"])
         if nxt is not None:
             await (poaccounts.set_step(uid, acc["id"], nxt) if acc else update_settings(uid, {"real_mg_step": nxt}))
     return None

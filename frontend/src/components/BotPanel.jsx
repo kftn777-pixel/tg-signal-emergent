@@ -216,7 +216,7 @@ export default function BotPanel({ status, settings, refresh }) {
           <Num k="max_trades_per_day" label="Лимит сделок/день" f={f} set={set} />
           <Num k="max_daily_loss" label="Лимит убытка/день $" f={f} set={set} />
           <Num k="virtual_payout" label="Выплата демо %" f={f} set={set} />
-          <Num k="max_overlaps" label="Перекрытий подряд" f={f} set={set} />
+          <div><Num k="max_overlaps" label="Лимит серий подряд (Мартин)" f={f} set={set} /><p className="text-xs text-zinc-400">3 шага × 2 серии = пауза всех каналов после 6 проигрышей на одном счёте и канале. Выигрыш сбрасывает счётчик. Без Мартина лимит задаёт число перекрытий. 0 отключает серии и запрещает явные перекрытия.</p></div>
           <Num k="max_loss_streak" label="Блок после N LOSS (0 — нет)" f={f} set={set} />
           <Num k="loss_block_hours" label="Время блокировки, ч" f={f} set={set} />
           <AutoDisable f={f} set={set} setF={setF} />
