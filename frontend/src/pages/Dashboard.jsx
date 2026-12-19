@@ -16,13 +16,15 @@ import TraderCompare from "@/components/TraderCompare";
 import VolatilityPanel from "@/components/VolatilityPanel";
 import { playSignalAlert, requestSignalAlerts, showSignalNotification } from "@/lib/signalAlerts";
 
+import LiveAdvisor from "@/components/LiveAdvisor";
+
 function useDashboard() {
   const [data, setData] = useState({ status: null, settings: null, signals: null, trades: [], stats: null, channels: [] });
   const refresh = useCallback(async () => {
     try {
       const keys = ["status", "settings", "signals", "trades", "stats", "channels"];
       const res = await Promise.allSettled(["/status", "/settings", "/signals", "/trades", "/stats", "/stats/channels"].map((u) => api.get(u)));
-      setData((prev) => Object.fromEntries(keys.map((k, i) => [k, res[i].status === "fulfilled" ? res[i].value.data : prev?.[k]])));
+      setData((prev) => ({updated: [0,3,4].every(i => res[i].status === "fulfilled") ? Date.now() : 0, ...Object.fromEntries(keys.map((k, i) => [k, res[i].status === "fulfilled" ? res[i].value.data : prev?.[k]]))}));
     } catch (e) {
       console.error(e);
     }
@@ -75,7 +77,7 @@ function useSignalAlerts(signals) {
 }
 
 export default function Dashboard() {
-  const { status, settings, signals, trades, stats, channels, refresh } = useDashboard();
+  const { status, settings, signals, trades, stats, channels, updated, refresh } = useDashboard();
   const signalAlerts = useSignalAlerts(signals);
   const visibleSignals = signals || [];
   return (
@@ -102,6 +104,7 @@ export default function Dashboard() {
           <TradesTable trades={trades} stats={stats} />
         </div>
       </div>
+      <LiveAdvisor {...{status, stats, trades, updated}} />
       <p className="text-[10px] text-zinc-500 mt-4">Pocket Option подключается через неофициальный протокол. Торговля бинарными опционами связана с высоким риском потери средств.</p>
     </div>
   );
