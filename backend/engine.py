@@ -1363,7 +1363,8 @@ async def virtual_corrected_close(uid: str, p: dict, t_open: float, open_p, src)
         close_p, close_src = await prices.live_price(uid, p["po_asset"])
     if close_p is not None:
         return open_p, close_p, close_src
-    return await virtual_close(uid, p, t_open, open_p, src)
+    _, close_p, close_src = await virtual_close(uid, p, t_open, open_p, src)
+    return open_p, close_p, close_src
 
 
 async def run_real(ctx: dict, p: dict, s: dict):
@@ -1418,14 +1419,10 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if p.get("overlap"):
         await wait_source_trades(uid, p, "pocket")
     delay = await entry_delay_s(uid, ctx["ch"])
-    if delay > 0 and not p.get("candle_entry"):
-        await set_signal(ctx["sig_id"], note=f"Задержка входа {delay:g} с — жду открытия на Pocket Option")
     balance = await po.balance()
     if not await gate_branch(p):
         return "Pocket Option: ветка плана не сработала"
     ch = ctx.get("ch")
-    if ch and p.get("candle_entry"):
-        delay = 0.0  # вход на закрытии свечи трейдера: тайминг критичен, задержку не применяем
     if ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
         g = await snap_check(uid, ch, p)
         if g:
@@ -1450,11 +1447,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
         amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"], balance), 2)
     if amount < 1:
         return "Pocket Option: недостаточно средств"
-    if delay > 0:
-        await asyncio.sleep(delay)
-        await set_signal(ctx["sig_id"], note="")
     t = {**base_trade(ctx, p, "pocket", "percent_martingale" if chmg else s["strategy"], amount, step if chmg or s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
-         "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, "entry_delay_applied": delay,
+         "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, "entry_delay_applied": 0.0,
          **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
     await db.trades.insert_one(dict(t))
     if delay > 0:
@@ -1462,8 +1456,13 @@ async def run_real(ctx: dict, p: dict, s: dict):
         if vt and vt.get("opened_at"):
             await db.trades.update_one({"id": t["id"]}, {"$set": {"virtual_opened_at": vt["opened_at"]}})
     await fire_wait(p)
-    if p.get("fire_at"):
-        await db.trades.update_one({"id": t["id"]}, {"$set": {"opened_at": iso(), "candle_entry": True}})
+    if delay > 0:
+        await set_signal(ctx["sig_id"], note=f"Задержка входа {delay:g} с — жду открытия на Pocket Option")
+        delay_start = time.monotonic()
+        await asyncio.sleep(delay)
+        applied_delay = round(time.monotonic() - delay_start, 3)
+        await db.trades.update_one({"id": t["id"]}, {"$set": {"entry_delay_applied": applied_delay}})
+        await set_signal(ctx["sig_id"], note="")
     from placement_gate import lock, PlacementPaused
     try:
         async with lock(uid):
@@ -1475,7 +1474,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
             trade_id = await place_any(po, p, amount, t["id"])
             placed_at = iso()
             # Record broker identity before releasing the recovery/placement lock, not after slow analytics.
-            await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id, "broker_placed_at": placed_at}})
+            await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id, "broker_placed_at": placed_at, "opened_at": placed_at,
+                                                                        **({"candle_entry": True} if p.get("fire_at") else {})}})
     except PlacementPaused as e:
         await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"status": "skipped", "error": str(e), "closed_at": iso()}})
         return f"Pocket Option: {e}"
