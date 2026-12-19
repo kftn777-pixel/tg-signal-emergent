@@ -15,8 +15,8 @@ import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas
 import { volatilityChartRows, volatilityPath } from "@/components/chart/volatilityTrace.mjs";
 
 const VOL_TRACES = [
-  { key: "vol_trade_otc", label: "OTC · по сделкам", color: "#22D3EE", source: "trade", maxGap: 30, dash: "5 3" },
-  { key: "vol_trade_market", label: "Не-OTC · по сделкам", color: "#A1A1AA", source: "trade", maxGap: 30, dash: "5 3" },
+  { key: "vol_trade_otc", label: "OTC · по сделкам", color: "#22D3EE", source: "trade", maxGap: Infinity },
+  { key: "vol_trade_market", label: "Не-OTC · по сделкам", color: "#A1A1AA", source: "trade", maxGap: Infinity },
   { key: "vol_background_otc", label: "OTC · фоновая", color: "#C084FC", source: "background", maxGap: 3 },
   { key: "vol_background_market", label: "Не-OTC · фоновая", color: "#E4E4E7", source: "background", maxGap: 3 },
 ];
