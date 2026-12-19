@@ -21,6 +21,13 @@ except Exception:  # noqa: BLE001 — при любой ошибке остаё�
     import logging
     logging.getLogger("focus").exception("real_shadow не подключён")
 
+try:
+    import test_session
+    router.routes.extend(test_session.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("test_session не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)
@@ -88,3 +95,10 @@ async def clear_focus(u: dict = Depends(get_current_user)):
     _cache.pop(u["user_id"], None)
     await _apply_yt()
     return {"focus": None}
+
+try:
+    import test_session
+    test_session.install()
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("test_session hooks не установлены")

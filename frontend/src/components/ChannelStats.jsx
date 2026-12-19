@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BarChart3 } from "lucide-react";
+import { BarChart3, LoaderCircle, Play } from "lucide-react";
 import { api, call, fmt, STRATEGY_LABELS } from "@/lib/api";
 import { Panel } from "@/components/kit";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -74,6 +74,7 @@ function ShadowPicker() {
 
 export default function ChannelStats({ rows }) {
   const [extra, setExtra] = useState({});
+  const [testRunning, setTestRunning] = useState(false);
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -89,6 +90,24 @@ export default function ChannelStats({ rows }) {
   return (
     <Panel testId="channel-stats" title="Статистика по каналам" icon={BarChart3}>
       <p className="text-[11px] text-zinc-400 mb-2">Прибыль и процент выигрышей (W/L · WR) по каждому каналу. Отсортировано по прибыли фиксированной стратегии. Три крайних столбца: счёт DEMO, REAL виртуальный (сверка без ставок) и REAL (живые деньги кошелька).</p>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="start-test-session"
+          disabled={testRunning}
+          onClick={async () => {
+            setTestRunning(true);
+            const result = await call(() => api.post("/test-session"), "Тестовая сессия запущена. Итоги придут в Telegram.");
+            setTestRunning(false);
+            return result;
+          }}
+          className="inline-flex items-center gap-2 border border-[#00B8D4]/50 px-3 py-2 text-xs text-[#67E8F9] transition hover:bg-[#00B8D4]/10 disabled:cursor-wait disabled:opacity-60"
+        >
+          {testRunning ? <LoaderCircle size={14} className="animate-spin" /> : <Play size={14} />}
+          Запустить тестовую сессию
+        </button>
+        <span className="text-[10px] text-zinc-500">Синтетическая симуляция · без ставок Pocket Option · сводка придёт в Telegram</span>
+      </div>
       <ShadowPicker />
       <div className="-mx-3 -mb-3 overflow-x-auto scroll-thin">
         <table className="w-full text-left font-mono tabular-nums text-xs">
