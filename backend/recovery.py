@@ -126,6 +126,10 @@ async def run(uid, job_id):
                                       "status": {"$in": ["open", "error", "reconciling"]}}, {"_id": 0}):
             state = await reconcile(uid, t, snapshots)
             counts[state] = counts.get(state, 0) + 1
+        async for t in db.trades.find({"user_id": uid, "kind": "pocket", "account": "demo", "status": "closed",
+                                      "$or": [{"open_price": None}, {"close_price": None}]}, {"_id": 0}):
+            state = await reconcile(uid, t, snapshots)
+            counts[state] = counts.get(state, 0) + 1
         # Only stale non-broker work can be reset without a broker result. Never remove its history or credit a balance.
         reset = 0
         async for t in db.trades.find({"user_id": uid, "kind": "virtual", "status": "open"}, {"_id": 0}):

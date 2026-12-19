@@ -26,7 +26,7 @@ def fix_ssid(raw: str) -> str:
         v = v[1:-1]
     v = "".join(v.splitlines()).replace("{{", "{").replace("}}", "}")
     if "sessionToken" in v and '"session"' not in v:
-        raise ValueError("Скопировано не то сообщение: 42[\"auth\",{\"sessionToken\"…,\"currentUrl\"…}] — это сокет графика, он для торговли не подходит. "
+        raise ValueError("Скопировано не то сообщение: 42[\"auth\",{\"sessionToken\"… ,\"currentUrl\"…}] — это сокет графика, он для торговли не подходит. "
                          "В F12 → Network → WS выберите соединение api-…po.market и скопируйте сообщение 42[\"auth\",{\"session\":…,\"isDemo\":…,\"uid\":…,\"platform\":2}]")
     cands = [v, v.replace('\\\\"', '\\"'), v.replace('\\"', '"'), v.replace("'", '"')]
     for c in list(cands):
@@ -142,7 +142,25 @@ class PocketManager:
         return str(trade_id)
 
     async def check_win(self, trade_id: str, timeout: int) -> dict:
-        return dict(await self.client.check_win(trade_id, timeout_seconds=timeout))
+        result = dict(await self.client.check_win(trade_id, timeout_seconds=timeout))
+        if self.account == "demo" and self.is_demo is True and self.uid:
+            try:
+                from db import db
+                from trade_reconcile import settlement, closed_demo_prices
+                query = {"user_id": self.uid, "kind": "pocket", "account": "demo", "po_trade_id": str(trade_id)}
+                trade = await db.trades.find_one(query, {"_id": 0})
+                if trade and (not trade.get("po_identity") or trade["po_identity"] == self.identity):
+                    verified = settlement(result, trade)
+                    if verified:
+                        prices = {k: v for k, v in verified.items() if k in ("open_price", "close_price", "price_source")}
+                        if "open_price" not in prices or "close_price" not in prices:
+                            broker_prices = await closed_demo_prices(self, trade)
+                            prices.update({k: v for k, v in broker_prices.items() if k not in prices})
+                        if prices:
+                            await db.trades.update_one({**query, "id": trade["id"]}, {"$set": prices})
+            except Exception as e:
+                log.warning("DEMO deal prices unavailable for %s: %s", trade_id, type(e).__name__)
+        return result
 
     async def last_price(self, asset: str):
         ticks = await asyncio.wait_for(self.client.ticks(asset, 15), 10)
