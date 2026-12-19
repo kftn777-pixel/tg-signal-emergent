@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { volatilityChartRows, volatilityPath } from "./volatilityTrace.mjs";
+import { MAX_BACKGROUND_POINTS, thinBackgroundRows, volatilityChartRows, volatilityPath } from "./volatilityTrace.mjs";
 
 const quote = (minute, y, source = "background") => ({
   x: minute, y, payload: { time: new Date(minute * 60000).toISOString(), vol_source: source },
@@ -30,4 +30,29 @@ test("trade line ignores unrelated background rows and breaks long idle periods"
   assert.equal(volatilityPath([
     quote(1, 4, "trade"), quote(2, 6), quote(3, 5, "trade"), quote(40, 4, "trade"),
   ], "trade", 1800000), "M1,4 L3,5 M40,4");
+});
+
+test("many background readings are thinned, trades and the newest reading are kept", () => {
+  const rows = [];
+  for (let i = 0; i < 50000; i += 1) {
+    rows.push(i % 5000 === 0
+      ? { n: rows.length, vol_source: "trade", vol_otc: 1, id: i }
+      : { n: rows.length, vol_source: "background", vol_market: 0.2, id: i });
+  }
+  const out = thinBackgroundRows(rows);
+  assert.ok(out.length <= MAX_BACKGROUND_POINTS + 20, `got ${out.length}`);
+  assert.equal(out.filter((r) => r.vol_source === "trade").length, 10);
+  assert.equal(out[out.length - 1].id, 49999);
+  out.forEach((r, i) => assert.equal(r.n, i));
+  assert.ok(out.every((r) => r.vol_stride > 1));
+});
+
+test("small histories are returned untouched", () => {
+  const rows = [{ n: 0, vol_source: "background", vol_market: 1 }];
+  assert.equal(thinBackgroundRows(rows), rows);
+});
+
+test("thinned background line stays connected across the wider stride", () => {
+  const q = (min, y) => ({ x: min, y, payload: { time: new Date(min * 60000).toISOString(), vol_source: "background", vol_stride: 42 } });
+  assert.equal(volatilityPath([q(0, 4), q(42, 5), q(84, 6)], "background", 180000), "M0,4 L42,5 L84,6");
 });
