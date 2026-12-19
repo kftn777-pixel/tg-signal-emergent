@@ -1,0 +1,28 @@
+name: Apply PO placement correction follow-up
+on:
+  push:
+    branches: [fix/entry-delay]
+    paths: [.github/workflows/apply-po-correction.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Verify and apply follow-up patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error 'https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/5f454b0bcd274539b39c802c19fe0433_followup.patch.gz' -o /tmp/followup.patch.gz
+          echo '3f39073cf35c1ca34b4d879c575ad0dc558bd97f419ed5fa279543e0d8ff04a0  /tmp/followup.patch.gz' | sha256sum -c -
+          gzip -dc /tmp/followup.patch.gz | git apply --check
+          gzip -dc /tmp/followup.patch.gz | git apply
+          git config user.name 'Entry correction automation'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add backend
+          git rm .github/workflows/apply-po-correction.yml
+          git commit -m 'Apply positive delay to all Pocket Option placements and persist auto off'
+          git push origin HEAD:fix/entry-delay
