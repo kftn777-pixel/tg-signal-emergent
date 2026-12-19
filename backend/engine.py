@@ -3,7 +3,7 @@ import asyncio
 import time
 import uuid
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pymongo import ReturnDocument
 from prices import CRYPTO
@@ -1084,7 +1084,8 @@ async def sync_virtual_to_broker(uid: str, sig_id: str, s: dict) -> None:
     if not real:
         return
     rows = await db.trades.find({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "status": "closed",
-                                 "direction": real["direction"], "result": {"$ne": real["result"]}}, {"_id": 0}).to_list(20)
+                                 "direction": real["direction"], "result": {"$ne": real["result"]},
+                                 "entry_correction_applied": {"$in": [None, 0]}}, {"_id": 0}).to_list(20)
     res = real["result"]
     for v in rows:
         profit = round(v["amount"] * (v.get("payout") or 80) / 100, 2) if res == "win" else (-v["amount"] if res == "loss" else 0.0)
@@ -1198,13 +1199,30 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
     if p.get("overlap"):
         await wait_source_trades(uid, p, "virtual")
     await fire_wait(p)
-    t_open = time.time()
-    open_p, src = await prices.live_price(uid, p["po_asset"])
+    reference_ts = time.time()
+    correction = await virtual_correction_s(uid, ctx.get("ch"))
+    applied = correction
+    t_open = reference_ts
+    open_p = src = None
+    if correction > 0:
+        await asyncio.sleep(correction)
+        t_open = time.time()
+    elif correction < 0:
+        from real_shadow import history_entry
+        open_p, src = await history_entry(uid, p["po_asset"], reference_ts + correction)
+        if open_p is not None:
+            t_open = reference_ts + correction
+        else:
+            applied = 0.0  # no historical PO quote: do not claim an earlier entry
     if open_p is None:
-        try:
-            open_p, src = await prices.market_price(p["asset"])
-        except Exception:
-            open_p, src = None, "история свечей PO"
+        open_p, src = await prices.real_live_price(uid, p["po_asset"]) if applied else (None, None)
+        if open_p is None:
+            open_p, src = await prices.live_price(uid, p["po_asset"])
+        if open_p is None:
+            try:
+                open_p, src = await prices.market_price(p["asset"])
+            except Exception:
+                open_p, src = None, "история свечей PO"
     payout, pay_src = await prices.payout_now(uid, p["po_asset"])
     trades = []
     for st in STRATEGIES:
@@ -1219,15 +1237,19 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
             continue
         th = await volatility.threshold(uid, p["po_asset"], ctx["channel_id"], st)
         t = {**base_trade(ctx, p, "virtual", st, amount, acc["mg_step"] if st.endswith("_martingale") or st == "martingale" else None),
-             "vol_blocked": volatility.blocked_by(th, ctx.get("vol")), "payout": payout, "payout_source": pay_src, "open_price": open_p, "close_price": None, "price_source": src, "balance_after": None}
+             "vol_blocked": volatility.blocked_by(th, ctx.get("vol")), "payout": payout, "payout_source": pay_src, "open_price": open_p, "close_price": None, "price_source": src, "balance_after": None,
+             "virtual_reference_at": datetime.fromtimestamp(reference_ts, timezone.utc).isoformat(),
+             "entry_correction_applied": applied, "open_price_source": src}
+        if applied < 0:
+            t["opened_at"] = datetime.fromtimestamp(t_open, timezone.utc).isoformat()
         await db.trades.insert_one(dict(t))
         trades.append(t)
     shadow_task = asyncio.create_task(run_real_shadow(ctx, p, s, await demo_delay_average(uid)))
     if not trades:
         await shadow_task
         return "Виртуально: нет исходных ставок для перекрытия" if p.get("overlap") else None
-    await asyncio.sleep(p["expiry_seconds"])
-    open_p, close_p, src = await virtual_close(uid, p, t_open, open_p, src)
+    await asyncio.sleep(max(0.0, t_open + p["expiry_seconds"] - time.time()) if applied else p["expiry_seconds"])
+    open_p, close_p, src = await (virtual_corrected_close(uid, p, t_open, open_p, src) if applied else virtual_close(uid, p, t_open, open_p, src))
     for t in trades:
         if close_p is None:
             await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия: Pocket Option не подключён и свечей в истории нет"}})
@@ -1244,7 +1266,7 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
             {"user_id": uid, "strategy": t["strategy"]}, upd, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         await db.trades.update_one({"id": t["id"]}, {"$set": {
             "open_price": open_p, "close_price": close_p, "price_source": src, "status": "closed", "result": res, "profit": profit,
-            "balance_after": round(acc["balance"], 2), "closed_at": iso()}})
+            "balance_after": round(acc["balance"], 2), "close_price_source": src, "closed_at": iso()}})
     await shadow_task
     return None
 
@@ -1298,35 +1320,51 @@ async def channel_guard(uid: str, chan_id, s: dict, balance: float, by_hand: boo
     return None
 
 
-ENTRY_DELAY_MAX = 600
+ENTRY_DELAY_MAX = 300
 
 
-async def entry_delay_s(uid: str, ch) -> float:
-    """Per-channel delay before the Pocket bet: manual seconds, or the average
-    virtual-vs-pocket opening gap over the last 3 closed pocket trades of this channel."""
+async def virtual_correction_s(uid: str, ch) -> float:
+    """Signed per-channel virtual-entry shift; auto targets recent DEMO entry times."""
     if not ch or not ch.get("entry_delay"):
         return 0.0
+    manual = max(-ENTRY_DELAY_MAX, min(float(ch.get("entry_delay_s") or 0), ENTRY_DELAY_MAX))
     if not ch.get("entry_delay_auto"):
-        return max(0.0, min(float(ch.get("entry_delay_s") or 0), ENTRY_DELAY_MAX))
+        return manual
     rows = await db.trades.find(
-        {"user_id": uid, "kind": "pocket", "channel_id": ch["id"], "status": "closed", "opened_at": {"$exists": True}},
-        {"_id": 0, "opened_at": 1, "signal_id": 1},
+        {"user_id": uid, "kind": "pocket", "account": "demo", "channel_id": ch["id"], "status": "closed", "opened_at": {"$exists": True}},
+        {"_id": 0, "opened_at": 1, "broker_placed_at": 1, "signal_id": 1},
     ).sort("opened_at", -1).limit(3).to_list(3)
     vals = []
     for r in rows:
         if not r.get("signal_id"):
             continue
-        v = await db.trades.find_one({"user_id": uid, "signal_id": r["signal_id"], "kind": "virtual", "shadow": {"$ne": True},
-                                      "opened_at": {"$exists": True}}, {"_id": 0, "opened_at": 1})
+        v = await db.trades.find_one({"user_id": uid, "signal_id": r["signal_id"], "kind": "virtual", "shadow": {"$ne": True}},
+                                     {"_id": 0, "opened_at": 1, "virtual_reference_at": 1})
         if not v:
             continue
         try:
-            d = (datetime.fromisoformat(r["opened_at"]) - datetime.fromisoformat(v["opened_at"])).total_seconds()
-        except (ValueError, TypeError):
+            d = (datetime.fromisoformat(r.get("broker_placed_at") or r["opened_at"]) - datetime.fromisoformat(v.get("virtual_reference_at") or v["opened_at"])).total_seconds()
+        except (ValueError, TypeError, KeyError):
             continue
-        if 0 <= d < 3600:
+        if -ENTRY_DELAY_MAX <= d <= ENTRY_DELAY_MAX:
             vals.append(d)
-    return round(sum(vals) / len(vals), 1) if vals else 0.0
+    return max(-ENTRY_DELAY_MAX, min(round(sum(vals) / len(vals), 1), ENTRY_DELAY_MAX)) if vals else manual
+
+
+async def entry_delay_s(uid: str, ch) -> float:
+    """Pocket Option can only wait; negative virtual corrections never backdate real orders."""
+    return max(0.0, await virtual_correction_s(uid, ch))
+
+
+async def virtual_corrected_close(uid: str, p: dict, t_open: float, open_p, src):
+    """Corrected trades use REAL quotes at their shifted exit, then the normal PO fallback."""
+    close_p, close_src = await prices.real_live_price(uid, p["po_asset"])
+    if close_p is None:
+        close_p, close_src = await prices.live_price(uid, p["po_asset"])
+    if close_p is not None:
+        return open_p, close_p, close_src
+    _, close_p, close_src = await virtual_close(uid, p, t_open, open_p, src)
+    return open_p, close_p, close_src
 
 
 async def run_real(ctx: dict, p: dict, s: dict):
@@ -1381,14 +1419,10 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if p.get("overlap"):
         await wait_source_trades(uid, p, "pocket")
     delay = await entry_delay_s(uid, ctx["ch"])
-    if delay > 0:
-        await set_signal(ctx["sig_id"], note=f"Задержка входа {delay:g} с — жду открытия на Pocket Option")
     balance = await po.balance()
     if not await gate_branch(p):
         return "Pocket Option: ветка плана не сработала"
     ch = ctx.get("ch")
-    if ch and p.get("candle_entry"):
-        delay = 0.0  # вход на закрытии свечи трейдера: тайминг критичен, задержку не применяем
     if ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
         g = await snap_check(uid, ch, p)
         if g:
@@ -1413,18 +1447,22 @@ async def run_real(ctx: dict, p: dict, s: dict):
         amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"], balance), 2)
     if amount < 1:
         return "Pocket Option: недостаточно средств"
-    if delay > 0:
-        await asyncio.sleep(delay)
-        await set_signal(ctx["sig_id"], note="")
     t = {**base_trade(ctx, p, "pocket", "percent_martingale" if chmg else s["strategy"], amount, step if chmg or s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
-         "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
+         "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, "entry_delay_applied": 0.0,
+         **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
     await db.trades.insert_one(dict(t))
     if delay > 0:
         vt = await db.trades.find_one({"user_id": uid, "signal_id": ctx["sig_id"], "kind": "virtual", "shadow": {"$ne": True}}, {"_id": 0, "opened_at": 1})
-        await db.trades.update_one({"id": t["id"]}, {"$set": {"entry_delay_applied": delay, **({"virtual_opened_at": vt["opened_at"]} if vt and vt.get("opened_at") else {})}})
+        if vt and vt.get("opened_at"):
+            await db.trades.update_one({"id": t["id"]}, {"$set": {"virtual_opened_at": vt["opened_at"]}})
     await fire_wait(p)
-    if p.get("fire_at"):
-        await db.trades.update_one({"id": t["id"]}, {"$set": {"opened_at": iso(), "candle_entry": True}})
+    if delay > 0:
+        await set_signal(ctx["sig_id"], note=f"Задержка входа {delay:g} с — жду открытия на Pocket Option")
+        delay_start = time.monotonic()
+        await asyncio.sleep(delay)
+        applied_delay = round(time.monotonic() - delay_start, 3)
+        await db.trades.update_one({"id": t["id"]}, {"$set": {"entry_delay_applied": applied_delay}})
+        await set_signal(ctx["sig_id"], note="")
     from placement_gate import lock, PlacementPaused
     try:
         async with lock(uid):
@@ -1434,8 +1472,10 @@ async def run_real(ctx: dict, p: dict, s: dict):
             if await pending_channel(uid, ctx["channel_id"]):
                 raise PlacementPaused("Неподтверждённая заявка канала — новый вход приостановлен")
             trade_id = await place_any(po, p, amount, t["id"])
+            placed_at = iso()
             # Record broker identity before releasing the recovery/placement lock, not after slow analytics.
-            await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id}})
+            await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id, "broker_placed_at": placed_at, "opened_at": placed_at,
+                                                                        **({"candle_entry": True} if p.get("fire_at") else {})}})
     except PlacementPaused as e:
         await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"status": "skipped", "error": str(e), "closed_at": iso()}})
         return f"Pocket Option: {e}"

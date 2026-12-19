@@ -3,7 +3,6 @@ import { BarChart3, LoaderCircle, Play } from "lucide-react";
 import { api, call, fmt, STRATEGY_LABELS } from "@/lib/api";
 import { Panel } from "@/components/kit";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 
 const pnlCls = (v) => (v > 0 ? "text-[#00E676]" : v < 0 ? "text-[#FF3B30]" : "text-zinc-400");
 const EMPTY = { trades: 0, wins: 0, losses: 0, winrate: 0, profit: 0 };
@@ -18,12 +17,11 @@ function Cell({ d, tid }) {
   );
 }
 
-// Настройки REAL-виртуальной сверки: стратегия («Как DEMO» по умолчанию), баланс счёта и коррекция точки виртуального входа.
+// Настройки REAL-виртуальной сверки: стратегия и баланс счёта.
 function ShadowPicker() {
   const [info, setInfo] = useState(null);
   const [bal, setBal] = useState("");
-  const [corr, setCorr] = useState("0");
-  const apply = (r) => { setInfo(r.data); setBal(String(r.data.start_balance)); setCorr(String(r.data.corr_s)); };
+  const apply = (r) => { setInfo(r.data); setBal(String(r.data.start_balance)); };
   const load = useCallback(async () => {
     try { apply(await api.get("/real-shadow")); } catch { setInfo(null); }
   }, []);
@@ -31,9 +29,7 @@ function ShadowPicker() {
   if (!info) return null;
   const save = async (body, msg) => { const r = await call(() => api.put("/real-shadow", body), msg); if (r) apply(r); };
   const label = (c) => (c === "demo" ? `Как DEMO (${STRATEGY_LABELS[info.demo_strategy] || info.demo_strategy})` : STRATEGY_LABELS[c] || c);
-  const lim = info.corr_limit;
   const commitBal = () => { const v = parseFloat(bal); if (!(v >= 1) || v === info.start_balance) { setBal(String(info.start_balance)); return; } save({ balance: v }, `Баланс REAL виртуального: $${fmt(v)}`); };
-  const commitCorr = () => { const v = Math.max(-lim, Math.min(lim, parseFloat(corr) || 0)); setCorr(String(v)); if (v !== info.corr_s) save({ corr_s: v }, `Коррекция точки входа: ${v} с`); };
   return (
     <div className="flex flex-col gap-2 text-[11px] text-zinc-400 mb-2" data-testid="real-shadow-picker">
       <div className="flex flex-wrap items-center gap-2">
@@ -51,22 +47,6 @@ function ShadowPicker() {
             onBlur={commitBal} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
             className="w-28 h-7 bg-zinc-950 border border-zinc-800 px-2 font-mono text-xs text-zinc-200 focus:outline-none focus:border-zinc-500" />
         </label>
-      </div>
-      <div className="flex flex-wrap items-center gap-2" data-testid="real-shadow-correction"
-        title="Коррекция точки виртуального входа REAL для более точной статистики по историческим данным. Минус: виртуальная сделка стартует раньше, цена входа берётся из истории Pocket Option REAL-счёта (тики: до секунды для последних ~2 минут, глубже: минутные свечи) и расчёт идёт от этой точки. Плюс: вход позже. Авто: подбирает значение так, чтобы вход был ближе к точке входа DEMO.">
-        <Switch data-testid="real-shadow-corr-on" checked={info.corr_on || info.corr_auto} className="scale-75 data-[state=checked]:bg-[#F5A623]"
-          onCheckedChange={(x) => save(x ? { corr_on: true } : { corr_on: false, corr_auto: false }, x ? "Коррекция включена" : "Коррекция выключена")} />
-        <span className={info.corr_on || info.corr_auto ? "text-[#F5A623]" : ""}>Коррекция точки виртуального входа</span>
-        <input data-testid="real-shadow-corr-sec" type="number" min={-lim} max={lim} step="1" value={info.corr_auto ? "" : corr} placeholder={info.corr_auto ? "авто" : ""}
-          disabled={info.corr_auto} onChange={(e) => setCorr(e.target.value)} onBlur={commitCorr} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          className="w-16 h-7 bg-zinc-950 border border-zinc-800 px-2 font-mono text-xs text-zinc-200 disabled:opacity-50 focus:outline-none focus:border-zinc-500" />
-        <span>с</span>
-        <label className="flex items-center gap-1" title="Считать автоматически: стремиться к точке входа DEMO и ценам REAL-счёта на момент входа и выхода">
-          <Switch data-testid="real-shadow-corr-auto" checked={info.corr_auto} className="scale-[0.6] data-[state=checked]:bg-[#00B8D4]"
-            onCheckedChange={(x) => save({ corr_auto: x, ...(x ? {} : {}) }, x ? "Авто-коррекция включена" : "Авто-коррекция выключена")} />
-          <span>авто</span>
-        </label>
-        <span className="text-zinc-500">минус = вход раньше по истории Pocket Option (до секунды в пределах ~2 мин, глубже до минуты)</span>
       </div>
     </div>
   );

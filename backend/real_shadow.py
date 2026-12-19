@@ -123,9 +123,8 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
     import engine
     prices, po_for = engine.prices, engine.po_for
     uid = ctx["uid"]
-    use_corr = bool(s.get("real_shadow_corr_on") or s.get("real_shadow_corr_auto"))
-    corr = await effective_correction(uid, s) if use_corr else None
-    wait = (corr if corr is not None else delay_s) or 0
+    corr = await engine.virtual_correction_s(uid, ctx.get("ch"))
+    wait = max(0.0, corr)
     if wait > 0:
         await asyncio.sleep(wait)
     po = po_for(uid)
@@ -137,7 +136,7 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
     t_open = time.time()
     entry_shift = 0.0
     open_p = src = None
-    if corr is not None and corr < 0:
+    if corr < 0:
         # отрицательная коррекция: виртуально стартуем раньше — берём цену из истории свечей на момент (сейчас + коррекция)
         entry_ts = t_open + corr
         open_p, src = await history_entry(uid, p["po_asset"], entry_ts)
@@ -145,6 +144,7 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
             entry_shift = corr
         else:
             log.info("нет исторической цены %s на %s — вход по текущей цене", p["po_asset"], int(entry_ts))
+    applied = corr if corr >= 0 or entry_shift else 0.0
     if open_p is None:
         open_p, src = await prices.real_live_price(uid, p["po_asset"])
         if open_p is None:
@@ -158,9 +158,9 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
         return None
     st = effective_strategy(s)
     t = {**engine.base_trade(ctx, p, "virtual", engine.REAL_SHADOW_STRATEGY, amount, acc["mg_step"] if is_martingale(st) else None),
-         "shadow": True, "shadow_account": "real", "shadow_strategy": st, "shadow_delay_s": wait, "entry_correction_s": corr, "entry_shift_s": entry_shift,
+         "shadow": True, "shadow_account": "real", "shadow_strategy": st, "shadow_delay_s": wait, "entry_correction_s": corr, "entry_correction_applied": applied, "entry_shift_s": entry_shift,
          "payout": payout, "payout_source": pay_src, "open_price": open_p,
-         "close_price": None, "price_source": src, "balance_after": None}
+         "close_price": None, "price_source": src, "open_price_source": src, "balance_after": None}
     await db.trades.insert_one(dict(t))
     await asyncio.sleep(max(0.0, p["expiry_seconds"] + entry_shift))  # стартовали раньше на |shift| — и закрываемся раньше
     close_p, close_src = await prices.real_live_price(uid, p["po_asset"])
