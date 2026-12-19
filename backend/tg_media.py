@@ -543,3 +543,4 @@ async def deliver(manager, messages, chat_id):
             text = "\n".join(x for x in (text, extra["file_text"]) if x)
 
     captured = messages[0].date.timestamp() if getattr(messages[0], "date", None) else None
+    await manager.on_message(text or "[Медиа]", chat_id, captured_at=captured, extra=extra)
