@@ -447,24 +447,79 @@ async def zone_loop() -> None:
         await asyncio.sleep(60)
 
 
-async def sample_loop() -> None:
-    """Persist a per-user OTC/market volatility reading every minute so chart lines move between trades."""
-    while True:
+_sample_status = {}
+_SAMPLE_USERS = {"$or": [
+    *[{key + ".0": {"$exists": True}} for key in ("tg_channels", "yt_channels", "own_channels", "po_accounts")],
+    *[{key: {"$exists": True, "$nin": ["", None]}} for key in ("po_ssid_demo", "po_ssid_real")],
+]}
+
+
+async def _sample_user(uid):
+    import math
+    async def read(fetch):
         try:
-            uids = await db.settings.distinct("user_id", {"$or": [{"tg_channels.0": {"$exists": True}}, {"po_ssid": {"$ne": None}}]})
-            for uid in uids:
-                otc, market = await asyncio.gather(current_otc(uid), current_market(uid))
-                doc = {"user_id": uid, "at": iso(), "at_ts": now().timestamp()}
-                if otc and otc.get("bbw") is not None:
-                    doc["otc"] = round(float(otc["bbw"]), 5)
-                if market and market.get("bbw") is not None:
-                    doc["market"] = round(float(market["bbw"]), 5)
-                if "otc" in doc or "market" in doc:
-                    await db.vol_samples.update_one({"user_id": uid, "at": doc["at"]}, {"$set": doc}, upsert=True)
-            await db.vol_samples.delete_many({"at_ts": {"$lt": now().timestamp() - 86400 * 31}})
-        except Exception as e:
-            log.warning("vol sample loop: %s", e)
-        await asyncio.sleep(60)
+            row = await asyncio.wait_for(fetch(uid), timeout=42)
+            if row and row.get("bbw") is not None and math.isfinite(float(row["bbw"])):
+                return round(float(row["bbw"]), 5), "ok"
+            return None, "no_quotes"
+        except asyncio.TimeoutError:
+            return None, "timeout"
+        except Exception as exc:
+            log.warning("BBW %s failed: %s", fetch.__name__, type(exc).__name__)
+            return None, "error"
+
+    otc, market = await asyncio.gather(read(current_otc), read(current_market))
+    at = now()
+    state = {"checked": iso(at), "otc": otc[1], "market": market[1]}
+    fields = {k: v[0] for k, v in (("otc", otc), ("market", market)) if v[0] is not None}
+    if fields:
+        bucket = int(at.timestamp() // 60)
+        try:
+            await db.vol_samples.update_one(
+                {"_id": f"{uid}:{bucket}"},
+                {"$set": {"user_id": uid, "at": iso(at), "at_ts": at.timestamp(), **fields}},
+                upsert=True)
+        except Exception as exc:
+            log.warning("BBW write failed: %s", type(exc).__name__)
+            state["write_error"] = True
+    _sample_status[uid] = state
+    return (int(otc[0] is not None), int(market[0] is not None)) if not state.get("write_error") else (0, 0)
+
+
+def sample_status(uid, samples):
+    state = dict(_sample_status.get(uid, {}))
+    checked = state.get("checked")
+    state["stale"] = bool(checked and (now() - datetime.fromisoformat(checked)).total_seconds() > 180)
+    for k in ("otc", "market"):
+        state[k + "_count"] = sum(row.get(k) is not None for row in samples)
+        state[k + "_last"] = next((row["at"] for row in reversed(samples) if row.get(k) is not None), None)
+    return state
+
+
+async def sample_loop() -> None:
+    try:
+        await db.vol_samples.create_index([("user_id", 1), ("at", 1)])
+    except Exception as exc:
+        log.warning("BBW index: %s", type(exc).__name__)
+    cleanup_at = 0
+    while True:
+        started = time.monotonic()
+        try:
+            uids = await db.settings.distinct("_id", _SAMPLE_USERS)
+            limit = asyncio.Semaphore(6)
+            async def collect(uid):
+                async with limit:
+                    return await _sample_user(uid)
+            results = await asyncio.gather(*(collect(uid) for uid in uids), return_exceptions=True)
+            saved = [r for r in results if isinstance(r, tuple)]
+            log.info("BBW minute users=%d otc=%d market=%d failed=%d", len(uids),
+                     sum(r[0] for r in saved), sum(r[1] for r in saved), len(uids)-len(saved))
+            if started >= cleanup_at:
+                await db.vol_samples.delete_many({"at_ts": {"$lt": now().timestamp() - 86400 * 31}})
+                cleanup_at = started + 3600
+        except Exception as exc:
+            log.warning("vol sample loop: %s", type(exc).__name__)
+        await asyncio.sleep(max(1, 60 - (time.monotonic() - started)))
 
 
 def merge_stop_intervals(events: list, still_active: bool) -> list:

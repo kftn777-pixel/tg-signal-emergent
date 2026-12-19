@@ -905,7 +905,7 @@ async def stats(u: dict = Depends(get_current_user)):
     otc_plot = otc_now or await volatility.latest_otc_volatility(uid)
     market_now = await volatility.current_market(uid)
     # Background readings so vol lines move between trades; interleaved into the equity timeline in time order.
-    since_t = vrows[0]["closed_at"] if vrows else iso(now() - timedelta(days=1))
+    since_t = next((pt["time"] for pt in equity if pt.get("time")), iso(now() - timedelta(days=1)))
     samples = [s for s in await db.vol_samples.find({"user_id": uid, "at": {"$gte": since_t}},
                                                     {"_id": 0, "at": 1, "otc": 1, "market": 1}).sort("at", 1).to_list(50000)
                if s.get("otc") is not None or s.get("market") is not None]
@@ -939,7 +939,7 @@ async def stats(u: dict = Depends(get_current_user)):
     stop_active = bool(s.get("vol_stop_otc") and s.get("vol_stop_otc_level") and otc_now
                        and otc_now.get("bbw") is not None and otc_now["bbw"] >= float(s["vol_stop_otc_level"]))
     return {"delay": delay.summary([r for r in prows if r.get("delay")]), "reset_at": s.get("virtual_reset_at"), "start_balance": start, "strategies": strategies, "real_shadow": real_shadow, "equity": equity, "pocket": summarize(prows), "vol_link": vbar["summary"],
-            "otc_volatility": otc_now,
+            "otc_volatility": otc_now, "bbw_sampling": volatility.sample_status(uid, samples),
             "otc_stop_intervals": volatility.merge_stop_intervals(stop_events, stop_active),
             "settings_marks": marks,
             "channels": ch_names, "time_stats": chartx.time_stats(ts_rows, s["signal_tz"]),

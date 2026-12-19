@@ -31,3 +31,9 @@ test("trade line ignores unrelated background rows and breaks long idle periods"
     quote(1, 4, "trade"), quote(2, 6), quote(3, 5, "trade"), quote(40, 4, "trade"),
   ], "trade", 1800000), "M1,4 L3,5 M40,4");
 });
+
+test("optional trade bridge never creates a background point", () => {
+  const pts = [quote(0, 1, "trade"), quote(10, 4), quote(80, 2, "trade"), quote(90, 5)];
+  assert.equal(volatilityPath(pts, "trade", Infinity), "M0,1 L80,2");
+  assert.equal(volatilityPath(pts, "background", 180000), "M10,4 M90,5");
+});

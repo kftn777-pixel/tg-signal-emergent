@@ -84,6 +84,16 @@ export default function VirtualDemo({ stats, settings, refresh }) {
   const [stopLvl, setStopLvl] = useState("");
   const [showTradeVol, setShowTradeVol] = useState(true);
   const [showBackgroundVol, setShowBackgroundVol] = useState(true);
+  const [bridge, setBridge] = useState(() => {
+    try { return localStorage.getItem("bbw.connectTrades") !== "0"; } catch { return true; }
+  });
+  const sampling = stats?.bbw_sampling;
+  const stamp = at => at ? new Date(at).toLocaleString("ru-RU", {timeZone: stats?.time_stats?.tz || "UTC", day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit"}) : "—";
+  const reason = key => {
+    if (sampling?.stale) return "нет проверки более 3 мин";
+    if (sampling?.write_error) return "ошибка записи";
+    return ({ok:"", no_quotes:"нет котировок", timeout:"истекло время ожидания", error:"ошибка замера"})[sampling?.[key]] ?? "ожидание проверки";
+  };
   const [rec, setRec] = useState(null);
   const set = settings || stats?.settings;
   useEffect(() => {
@@ -156,11 +166,25 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       </div>
       <div className="flex flex-wrap gap-4 text-[11px] text-zinc-400 mb-1">
         <label className="flex items-center gap-1.5">По сделкам <Switch data-testid="vol-trade-switch" checked={showTradeVol} onCheckedChange={setShowTradeVol} /></label>
+        <label className="flex items-center gap-1.5" title="Соединять замеры сделок даже через паузы более 30 минут. Между точками нет измерений.">
+          Соединять через паузы <Switch data-testid="vol-connect-trades" checked={bridge} disabled={!showTradeVol} onCheckedChange={v => {
+            setBridge(v);
+            try { localStorage.setItem("bbw.connectTrades", v ? "1" : "0"); } catch { /* private browser */ }
+          }} />
+        </label>
         <label className="flex items-center gap-1.5">Фоновая (≈1 мин) <Switch data-testid="vol-background-switch" checked={showBackgroundVol} onCheckedChange={setShowBackgroundVol} /></label>
         {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, label, color }) => (
           <span key={key} style={{ color }}>{label}</span>
         ))}
       </div>
+      {showBackgroundVol && sampling && <div data-testid="bbw-sampling" className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-400 mb-2">
+        <span>Фон за период · {stats?.time_stats?.tz || "UTC"}</span>
+        {["otc","market"].map(k => <span key={k} className={k === "otc" ? "text-purple-300" : "text-zinc-300"}>
+          {k === "otc" ? "OTC" : "Не-OTC"} · {sampling[k+"_count"]} точек · последний замер {stamp(sampling[k+"_last"])}
+          {reason(k) && <span className="text-amber-400"> · {reason(k)}</span>}
+        </span>)}
+        <span>Проверка {stamp(sampling.checked)}</span>
+      </div>}
       <div className="h-64 border border-zinc-800 p-2" data-testid="equity-chart">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={eq} syncId="equity">
@@ -185,7 +209,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
             ))}
             {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, color, source, maxGap, dash }) => (
               <Line key={key} yAxisId="vol" dataKey={key} stroke={color} strokeWidth={1.2} dot={volDot} isAnimationActive={false}
-                shape={({ points }) => <path d={volatilityPath(points, source, maxGap * 60_000)} fill="none" stroke={color} strokeWidth={1.2} strokeDasharray={dash} />} />
+                shape={({ points }) => <path d={volatilityPath(points, source, source === "trade" && bridge ? Infinity : maxGap * 60_000)} fill="none" stroke={color} strokeWidth={source === "background" ? 1.8 : 1.2} strokeDasharray={dash} />} />
             ))}
             {stopOn && stopLvl && !Number.isNaN(parseFloat(stopLvl)) && (
               <ReferenceLine yAxisId="vol" data-testid="otc-stop-line" y={parseFloat(stopLvl)} stroke="#FF3B30" strokeDasharray="5 3" strokeWidth={1}
