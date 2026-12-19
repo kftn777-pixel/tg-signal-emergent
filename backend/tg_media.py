@@ -68,7 +68,8 @@ CARD_DIR_WORDS = (("покуп", "call"), ("куп", "call"), ("call", "call"), 
 def parse_goodtrade_card(text: str) -> dict:
     """Card «Торговый сигнал»: Валютная пара / Время / Направление / Экспирация / Перекрытие.
     Deterministic fallback for when vision returns the table text but leaves the structured fields empty."""
-    t = " ".join((text or "").split())
+    # Vision may return the table as markdown/pipes/tabs/bullets: «| Валютная пара | CHF/JPY OTC |».
+    t = " ".join(re.sub(r"[|│┃\t•·*_`]+", " ", text or "").split())
     if not re.search(r"торгов", t, re.I) and not re.search(r"валютн", t, re.I):
         return {}
     out = {}
@@ -542,4 +543,3 @@ async def deliver(manager, messages, chat_id):
             text = "\n".join(x for x in (text, extra["file_text"]) if x)
 
     captured = messages[0].date.timestamp() if getattr(messages[0], "date", None) else None
-    await manager.on_message(text or "[Медиа]", chat_id, captured_at=captured, extra=extra)
