@@ -35,7 +35,7 @@ function Row({ t }) {
       <td className={`px-3 py-2 text-right ${t.profit == null ? "text-zinc-500" : pos ? "text-[#00E676]" : "text-[#FF3B30]"}`}>
         {t.profit == null ? "—" : `${pos ? "+" : ""}${fmt(t.profit)}`}
       </td>
-      <td className="px-3 py-2 text-[10px] text-zinc-500 max-w-[220px] truncate" title={t.error || [t.price_source && `цена: ${t.price_source}`, t.payout_source && `выплата ${t.payout}%: ${t.payout_source}`].filter(Boolean).join(" · ")}>{t.error || [t.price_source && `цена: ${t.price_source}`, t.payout_source && `выплата ${t.payout}%`].filter(Boolean).join(" · ")}</td>
+      <td className="px-3 py-2 text-[10px] text-zinc-500 max-w-[220px] truncate" title={t.error || [t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `коррекция виртуального входа ${t.entry_correction_applied}с (${t.open_price_source || "источник не указан"})`, t.entry_delay_applied != null && `задержка PO ${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%: ${t.payout_source}`].filter(Boolean).join(" · ")}>{t.error || [t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `корр. ${t.entry_correction_applied}с`, t.entry_delay_applied != null && `PO +${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%`].filter(Boolean).join(" · ")}</td>
     </tr>
   );
 }

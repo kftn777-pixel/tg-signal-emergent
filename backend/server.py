@@ -147,7 +147,8 @@ class ChannelItem(BaseModel):
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
     entry_delay: Optional[bool] = None
-    entry_delay_s: Optional[int] = Field(None, ge=1, le=600)
+    entry_delay_s: Optional[int] = Field(None, ge=-300, le=300)
+    entry_delay_auto: Optional[bool] = None
     snap_guard: Optional[bool] = None
     snap_threshold: Optional[int] = Field(None, ge=30, le=95)
     reverse_signal: bool = False
