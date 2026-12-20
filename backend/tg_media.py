@@ -364,6 +364,7 @@ async def deliver(manager, messages, chat_id):
     claim = await db.tg_deliveries.update_one({"_id": key}, {"$setOnInsert": {"user_id": manager.uid, "at": iso()}}, upsert=True)
     if not claim.upserted_id:
         return
+    reconcile_on = await _reconcile_on(manager, chat_id)
 
     caption_parts = []
     for m in messages:
@@ -482,6 +483,14 @@ async def deliver(manager, messages, chat_id):
             if asset and known_asset(asset):
                 extra["image_pair"] = {"asset": asset, "otc": image_otc}
             direction = str(out.get("direction") or "").strip().lower()
+            if direction in ("call", "put") and reconcile_on:
+                import ocr_reconcile
+                said = ocr_reconcile.caption_direction(caption)
+                if said and said != direction:
+                    # The trader's own text beats what vision read on the screenshot
+                    extra["image_direction_ocr"] = direction
+                    extra["ocr_conflict"] = f"скрин трейдера: направление {direction} ≠ текст {said} — оставлено из текста"
+                    direction = said
             image_entry_time = str(out.get("entry_time") or "").strip()
             image_expiry = out.get("expiry_seconds")
             if image_entry_time:
@@ -544,3 +553,16 @@ async def deliver(manager, messages, chat_id):
 
     captured = messages[0].date.timestamp() if getattr(messages[0], "date", None) else None
     await manager.on_message(text or "[Медиа]", chat_id, captured_at=captured, extra=extra)
+    if reconcile_on:
+        # Session channels: OCR copy of the message, reconciled with the feed in the background (never delays the feed path)
+        import ocr_reconcile
+        ocr_reconcile.after_feed(manager.uid, chat_id, messages, text, captured, extra)
+
+
+async def _reconcile_on(manager, chat_id) -> bool:
+    try:
+        import ocr_reconcile
+        return await ocr_reconcile.enabled_for(manager.uid, chat_id)
+    except Exception as e:  # noqa: BLE001 — the OCR reconcile stream is optional
+        log.warning("ocr reconcile check failed: %s", type(e).__name__)
+        return False

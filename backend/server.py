@@ -145,6 +145,7 @@ class ChannelItem(BaseModel):
     days: List[Annotated[int, Field(ge=0, le=6)]] = []
     time_ranges: List[TimeRange] = []
     candle_sync: Optional[bool] = None
+    ocr_reconcile: Optional[bool] = None
     exp_override: Optional[bool] = None
     exp_override_s: Optional[int] = Field(None, ge=5, le=14400)
     entry_delay: Optional[bool] = None

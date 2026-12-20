@@ -297,6 +297,10 @@ function BotToken({ settings, refresh }) {
   );
 }
 
+const isGoodtrade = (c) => /goodtrade|гудтрейд/i.test(String(c.title || "").replace(/\s+/g, ""));
+const ocrApplies = (c) => c.parse_mode === "session" || (c.candle_sync ?? c.parse_mode === "session") || !!c.session_auto || isGoodtrade(c);
+const ocrOn = (c) => (c.ocr_reconcile ?? isGoodtrade(c)) && ocrApplies(c);
+
 function ChannelManager({ selected, settings, refresh }) {
   const [dialogs, setDialogs] = useState(null);
   const [link, setLink] = useState("");
@@ -338,6 +342,13 @@ function ChannelManager({ selected, settings, refresh }) {
                 onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, candle_sync: v } : x)), v ? "Чтение заранее включено" : "Чтение заранее выключено")} />
               заранее
             </label>
+            {ocrApplies(c) && (
+              <label title="Сверка с OCR: во время сессии каждое сообщение канала ещё и читается как картинка (скрин трейдера и копия текста) в фоне. Текст ленты главнее: OCR только дополняет недостающее (например, пару), один вход = одна ставка, отчёты и скрины закрытых сделок не ставки" className="flex items-center gap-1 text-[10px] text-zinc-400">
+                <Switch data-testid={`tg-channel-ocr-${c.id}`} checked={ocrOn(c)} className="scale-75 data-[state=checked]:bg-violet-500"
+                  onCheckedChange={(v) => save(selected.map((x) => (x.id === c.id ? { ...x, ocr_reconcile: v } : x)), v ? "Сверка с OCR включена" : "Сверка с OCR выключена")} />
+                OCR
+              </label>
+            )}
             <SnapButton c={c} />
             <FocusButton id={c.id} title={c.title} />
             <ExpiryOverride c={c} onSave={(patch, msg) => save(selected.map((x) => (x.id === c.id ? { ...x, ...patch } : x)), msg)} />
