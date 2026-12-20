@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import VolBars from "@/components/VolBars";
 import ChannelCharts from "@/components/chart/ChannelCharts";
+import ChartTradeButton from "@/components/ChartTradeButton";
 import { useEffect, useMemo, useState } from "react";
 import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
@@ -169,6 +170,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
           <span key={key} style={{ color }}>{label}</span>
         ))}
       </div>
+      <ChartTradeButton refresh={refresh} />
       <div className="h-64 border border-zinc-800 p-2" data-testid="equity-chart">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={eq} syncId="equity">
