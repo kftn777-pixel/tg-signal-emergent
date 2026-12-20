@@ -385,3 +385,17 @@ def test_api_off_round_trips_false(env):
         r = c.put("/api/bot/mirror-virtual", json={"enabled": True})
         assert r.status_code == 409 and "REAL" in r.json()["detail"]
         assert c.get("/api/bot/mirror-virtual").json() == {**c.get("/api/bot/mirror-virtual").json(), "enabled": False, "account": "REAL"}
+
+
+@pytest.mark.asyncio
+async def test_mirror_and_chart_trade_together_place_one_bet(env, monkeypatch):
+    import chart_trade
+    monkeypatch.setattr(chart_trade, "db", env.db)
+    monkeypatch.setattr(engine, "place_any", chart_trade.wrap_place_any(engine.place_any))
+    run_real = chart_trade.wrap_run_real(engine.run_real)
+    await seed(env, mirror_virtual=True, chart_trade={"on": True, "armed_at": dbmod.iso(), "accounts": {"main": "demo"}})
+    await env.db.signals.insert_one({"id": "both", "user_id": UID})
+    s = await dbmod.get_settings(UID)
+    await asyncio.gather(*(run_real(ctx_for("both", PO_ONLY_FILTERS["real_off"]), parsed(), s) for _ in range(2)))
+    assert len(env.holder["po"].placed) == 1
+    assert await env.db.trades.count_documents({"kind": "pocket", "signal_id": "both", "status": "closed"}) == 1
