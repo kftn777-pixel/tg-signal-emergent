@@ -14,9 +14,14 @@ PREP = r"(?:\b(?:в|на)\b\s*)?"
 TIMEG = r"(?:(\d{1,2})[ :.](\d{2}))?"
 SEP = r"[\s,.;:—–-]*(?:то\s+)?"
 ENTRYW = r"(?:вход(?:им|ить)?\s+(?:в\s+|на\s+)?)?"
-WIN = re.compile(r"если\s+" + SUBJ + r"" + GOOD + SEP + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?(?:будем\s+)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?", re.I)
-LOSS = re.compile(r"если\s+" + SUBJ + r"не\s+" + GOOD + SEP + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?" + ENTRYW + r"((?:перекрыти[еяй]|перекрываем|догон)\s+)?" + DIRW, re.I)
-LOSS_STOP = re.compile(r"если\s+" + SUBJ + r"не\s+" + GOOD + r"[^.]*?(зафиксир|понаблюда|стоп)", re.I)
+IF = r"(?:если|в\s+случае,?\s+если|в\s+случае,?\s+когда)\s+"
+OVW = r"(?:перекрыти[еяй]|перекрываем|догон)"
+WIN = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))" + SEP + PREP + TIMEG
+                 + r"\s*(?:ещ[её]\s+раз\s+)?(?:будем\s+)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?", re.I)
+# «если не зайдёт, в 10:48 перекрытие покупка» and «если не зайдёт, перекрытие в 10:48 покупка»
+LOSS = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))" + SEP
+                  + r"(?P<ov1>" + OVW + r"\s+)?" + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?" + ENTRYW + r"(?P<ov2>" + OVW + r"\s+)?" + DIRW, re.I)
+LOSS_STOP = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))[^.]*?(зафиксир|фиксир|понаблюда|стоп)", re.I)
 END = re.compile(r"(закончим|заканчиваем|на сегодня вс[её]|конец сессии|сессия окончена|сессию заверш)", re.I)
 REP_FIRST = re.compile(r"(с\s*первого\s*раза|сразу\s*зашл|без\s*перекрыти)", re.I)
 REP_OV = re.compile(r"(со?\s*(?:перв\w*\s*|втор\w*\s*|трет\w*\s*)?перекрыти|перекрытие\s*зашло|с\s*догона)", re.I)
@@ -55,8 +60,8 @@ def parse_session(text: str):
             out.update(type="open", direction=out["plan_win"]["direction"], overlap=False, time=None, implied=True)
     lo = LOSS.search(t)
     if lo:
-        out["plan_loss"] = {"time": f"{int(lo.group(1)):02d}:{lo.group(2)}" if lo.group(1) else None,
-                            "direction": _dir(lo.group(4)), "overlap": bool(lo.group(3))}
+        out["plan_loss"] = {"time": f"{int(lo.group(2)):02d}:{lo.group(3)}" if lo.group(2) else None,
+                            "direction": _dir(lo.group(5)), "overlap": bool(lo.group("ov1") or lo.group("ov2"))}
     elif LOSS_STOP.search(t):
         out["plan_loss"] = {"stop": True}
     if out:
