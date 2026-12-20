@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { MAX_BACKGROUND_POINTS, thinBackgroundRows, volatilityChartRows, volatilityPath } from "./volatilityTrace.mjs";
+import { MAX_BACKGROUND_POINTS, thinBackgroundRows, volatilityChartRows, volatilityPath, withWeightedOtc } from "./volatilityTrace.mjs";
 
 const quote = (minute, y, source = "background") => ({
   x: minute, y, payload: { time: new Date(minute * 60000).toISOString(), vol_source: source },
@@ -55,4 +55,16 @@ test("small histories are returned untouched", () => {
 test("thinned background line stays connected across the wider stride", () => {
   const q = (min, y) => ({ x: min, y, payload: { time: new Date(min * 60000).toISOString(), vol_source: "background", vol_stride: 42 } });
   assert.equal(volatilityPath([q(0, 4), q(42, 5), q(84, 6)], "background", 180000), "M0,4 L42,5 L84,6");
+});
+
+// The weighted trace is not tagged as a trade or a background reading.
+test("weighted OTC samples appear between trades and survive both visibility toggles", () => {
+  const rows = withWeightedOtc([{ time: "2026-01-01T00:00:00Z", fixed: 100 }], [
+    { time: "2026-01-01T00:01:00Z", value: 2 },
+    { time: "2026-01-01T00:02:00Z", value: 3 },
+  ]);
+  assert.deepEqual(rows.map((r) => r.vol_weighted_otc), [undefined, 2, 3]);
+  assert.deepEqual(rows.map((r) => r.n), [0, 1, 2]);
+  assert.deepEqual(rows.map((r) => r.fixed), [100, 100, 100]);
+  assert.ok(rows.slice(1).every((r) => r.vol_source === "weighted"));
 });
