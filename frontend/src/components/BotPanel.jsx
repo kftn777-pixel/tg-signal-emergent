@@ -12,6 +12,7 @@ import { DailyReset } from "@/components/DailyReset";
 import AutoDisable from "@/components/AutoDisable";
 import { RecoveryButton } from "@/components/RecoveryButton";
 import TradeWindows, { cleanWindows } from "@/components/TradeWindows";
+import MirrorVirtual from "@/components/MirrorVirtual";
 
 const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_max_steps", "max_trades_per_day", "max_daily_loss", "default_expiry", "virtual_payout", "max_overlaps", "auto_disable_wr", "auto_disable_min", "report_hour", "manual_stop_losses", "max_loss_streak", "loss_block_hours", "advice_hour", "charts_every_h"];
 
@@ -180,6 +181,7 @@ export default function BotPanel({ status, settings, refresh }) {
             <Switch data-testid="auto-trade-switch" checked={auto} onCheckedChange={toggle} className="data-[state=checked]:bg-[#00E676]" />
           </div>
         </div>
+        <MirrorVirtual status={status} />
         <LossBlockInfo block={status?.loss_block} channels={status?.trade_channels} refresh={refresh} />
         <BlockBypass status={status} refresh={refresh} />
         <ForceStart refresh={refresh} />

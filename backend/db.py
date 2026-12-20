@@ -25,6 +25,10 @@ DEFAULT_SETTINGS = {
     "po_autoconnect": False,
     "po_dual": False,
     "auto_trade": False,
+    "mirror_virtual": False,
+    "mirror_virtual_account": None,
+    "mirror_virtual_real_ok": None,
+    "mirror_virtual_switch": None,
     "sequential": False,
     "trade_windows_on": False,
     "trade_windows": [],
@@ -104,7 +108,7 @@ async def get_settings(uid: str) -> dict:
     return {**DEFAULT_SETTINGS, **doc}
 
 
-WATCHED_SETTINGS = {"auto_trade", "sequential", "vol_filter", "red_skip", "vol_stop_otc", "vol_stop_otc_level", "vol_reverse", "po_dual", "strategy", "mg_multiplier", "mg_max_steps",
+WATCHED_SETTINGS = {"auto_trade", "mirror_virtual", "sequential", "vol_filter", "red_skip", "vol_stop_otc", "vol_stop_otc_level", "vol_reverse", "po_dual", "strategy", "mg_multiplier", "mg_max_steps",
                     "fixed_amount", "percent", "mg_base", "default_expiry", "priority", "auto_disable_wr", "auto_disable_min",
                     "max_trades_per_day", "max_daily_loss", "virtual_payout", "signal_tz"}
 CHANNEL_LISTS = ("tg_channels", "yt_channels", "own_channels")

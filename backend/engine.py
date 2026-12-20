@@ -986,6 +986,7 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
     ctx = {"uid": uid, "sig_id": sig_id, "channel_id": ch["id"] if ch else None, "ch": ch,
            "trader_ts": sg.get("trader_ts"), "screen_open": sg.get("screen_open"),
            "channel": ch["title"] if ch else "Ручной тест", "real_enabled": ((ch.get("real", True) if ch else True) or bypass(s, "channel_pause")) and not sg.get("own_virtual_only"),
+           "virtual_only": bool(sg.get("own_virtual_only")),
            "mult": float(ch.get("mult", 1.0)) if ch else 1.0,
            "vol_task": asyncio.create_task(volatility.indicators(po_for(uid), p["po_asset"], p["asset"]))}
     z = None
@@ -1376,22 +1377,25 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if await pending_channel(uid, ctx["channel_id"]):
         return "Pocket Option: есть неподтверждённая заявка канала — повторите сверку с брокером"
     import poaccounts
-    acc = poaccounts.route(s, ctx["channel_id"]) if ctx["channel_id"] is not None else None
+    import mirror_virtual
     po = po_for(uid)
+    # «Зеркало виртуального»: same signals as the virtual account, on the main (currently switched-on) account only
+    mirror = await mirror_virtual.applies(uid, current, po, ctx)
+    acc = poaccounts.route(s, ctx["channel_id"]) if ctx["channel_id"] is not None and not mirror else None
     if acc:
         s = poaccounts.apply(s, acc)
     if not s["auto_trade"]:
         return "Pocket Option: автоторговля выключена"
-    if not ctx["real_enabled"]:
+    if not ctx["real_enabled"] and not mirror:
         return "Pocket Option: ставки для этого канала выключены"
-    if p["po_asset"] in ((ctx["ch"] or {}).get("blocked_assets") or []):
+    if not mirror and p["po_asset"] in ((ctx["ch"] or {}).get("blocked_assets") or []):
         return f"Pocket Option: пара {p['po_asset']} отключена для канала (ИИ аналитика)"
-    if ctx["ch"] and not bypass(s, "schedule"):
+    if ctx["ch"] and not mirror and not bypass(s, "schedule"):
         from journal import schedule_block
         block = await schedule_block(uid, ctx["ch"], s)
         if block:
             return f"Pocket Option: {block}"
-    if s.get("trade_windows_on") and s.get("trade_windows") and not bypass(s, "schedule"):
+    if not mirror and s.get("trade_windows_on") and s.get("trade_windows") and not bypass(s, "schedule"):
         from journal import in_trade_windows
         if not in_trade_windows(s):
             return "Pocket Option: вне интервалов торговли бота"
@@ -1405,12 +1409,17 @@ async def run_real(ctx: dict, p: dict, s: dict):
     await check_streak(uid, ctx["ch"], s)
     blk = block_active(await get_settings(uid))
     if blk and not bypass(s, "loss_streak") and str(ctx["channel_id"]) not in blk.get("unlocked", []):
-        return f"Pocket Option: все каналы на паузе ({blk['n']} проигрышей подряд в «{blk['title']}») — разблокировка кнопкой или через {blk['hours']:g} ч"
-    guard = None if bypass(s, "daily_limits") else await daily_guard(uid, s, acc["id"] if acc else None) or await channel_guard(uid, ctx["channel_id"], s, await po.balance(), manual(s, ctx["ch"]))
+        msg = f"Pocket Option: все каналы на паузе ({blk['n']} проигрышей подряд в «{blk['title']}») — разблокировка кнопкой или через {blk['hours']:g} ч"
+        return await mirror_virtual.skip(ctx, p, s, po, msg) if mirror else msg
+    if mirror:
+        # Mirror keeps only the bot's daily-loss stop (no trades/day or per-channel limits)
+        guard = None if bypass(s, "daily_limits") else await mirror_virtual.daily_loss_stop(uid, s)
+    else:
+        guard = None if bypass(s, "daily_limits") else await daily_guard(uid, s, acc["id"] if acc else None) or await channel_guard(uid, ctx["channel_id"], s, await po.balance(), manual(s, ctx["ch"]))
     if guard:
-        return f"Pocket Option: {guard}"
+        return await mirror_virtual.skip(ctx, p, s, po, f"Pocket Option: {guard}") if mirror else f"Pocket Option: {guard}"
     vb = None
-    if s.get("vol_filter") and not bypass(s, "volatility"):
+    if not mirror and s.get("vol_filter") and not bypass(s, "volatility"):
         ctx["vol"] = await _vol_until(ctx, p)
         vb = volatility.blocked_by(await volatility.threshold(uid, p["po_asset"], ctx["channel_id"], s["strategy"]), ctx["vol"])
     if vb:
@@ -1423,14 +1432,14 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if not await gate_branch(p):
         return "Pocket Option: ветка плана не сработала"
     ch = ctx.get("ch")
-    if ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
+    if not mirror and ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
         g = await snap_check(uid, ch, p)
         if g:
             await set_signal(ctx["sig_id"], snap=g)
             thr = int(ch.get("snap_threshold") or 70)
             if g["p_loss"] > thr:
                 return f"Снимок графика: вероятность проигрыша {g['p_loss']}% > {thr}% — реальная сделка не открыта ({g['why']})"
-    chmg = bool(ch and ch.get("mg_own")) and not p.get("overlap")
+    chmg = not mirror and bool(ch and ch.get("mg_own")) and not p.get("overlap")
     mg_key = f"{acc['id'] if acc else 'main'}:{ctx['channel_id']}"
     step = int((s.get("ch_mg_steps") or {}).get(mg_key, 0)) if chmg else acc.get("mg_step", 0) if acc else s.get("real_mg_step", 0)
     if p.get("manual_amount"):
@@ -1447,9 +1456,11 @@ async def run_real(ctx: dict, p: dict, s: dict):
         amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"], balance), 2)
     if amount < 1:
         return "Pocket Option: недостаточно средств"
+    if mirror and not await mirror_virtual.claim(uid, ctx["sig_id"]):
+        return "Pocket Option: по этому сигналу ставка уже отправлена (зеркало виртуального)"
     t = {**base_trade(ctx, p, "pocket", "percent_martingale" if chmg else s["strategy"], amount, step if chmg or s["strategy"].endswith("_martingale") or s["strategy"] == "martingale" else None),
          "account": po.account, "po_identity": getattr(po, "identity", None), "po_trade_id": None, "error": None, "vol_blocked": vb, "entry_delay_applied": 0.0,
-         **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {})}
+         **({"po_acc": acc["id"], "po_acc_name": acc["name"]} if acc else {}), **({"source": mirror_virtual.SOURCE} if mirror else {})}
     await db.trades.insert_one(dict(t))
     if delay > 0:
         vt = await db.trades.find_one({"user_id": uid, "signal_id": ctx["sig_id"], "kind": "virtual", "shadow": {"$ne": True}}, {"_id": 0, "opened_at": 1})
@@ -1493,7 +1504,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
     if ctx.get("trader_ts"):
         import delay
         asyncio.create_task(delay.track(po, t["id"], p["po_asset"], p["direction"], ctx["trader_ts"], time.time(), p["expiry_seconds"], ctx.get("screen_open")))
-    if not s.get("vol_filter"):
+    if mirror or not s.get("vol_filter"):
         vol = await ctx["vol_task"]
         upd.update(vol=vol, vol_blocked=volatility.blocked_by(await volatility.threshold(uid, p["po_asset"], ctx["channel_id"], s["strategy"]), vol))
     await db.trades.update_one({"id": t["id"]}, {"$set": upd})

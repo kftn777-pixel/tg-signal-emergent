@@ -109,6 +109,7 @@ class SettingsIn(BaseModel):
     po_ssid_demo: Optional[str] = None
     po_ssid_real: Optional[str] = None
     po_dual: Optional[bool] = None
+    mirror_virtual: Optional[bool] = None
 
 
 class TgKeysIn(BaseModel):
@@ -283,6 +284,8 @@ async def write_settings(body: SettingsIn, u: dict = Depends(get_current_user)):
         raise HTTPException(400, "Неизвестная стратегия")
     if "strategy" in fields:
         fields["real_mg_step"] = 0
+    if "mirror_virtual" in fields:
+        fields.update(mirror_virtual_real_ok=None, mirror_virtual_switch=None)  # REAL is confirmed only via /api/bot/mirror-virtual
     if "po_ssid_demo" in fields or "po_ssid_real" in fields:
         from po_client import fix_ssid
         for k in ("po_ssid_demo", "po_ssid_real"):
@@ -558,6 +561,7 @@ async def po_connect(body: AccountIn, u: dict = Depends(get_current_user)):
     except Exception as e:
         raise HTTPException(400, f"Не удалось подключиться к Pocket Option: {po.error or e}")
     await update_settings(uid, {"po_account": body.account, "po_autoconnect": True})
+    await __import__("mirror_virtual").observe(uid)
     return {"ok": True, "is_demo": po.is_demo, "balance": await po.balance()}
 
 
