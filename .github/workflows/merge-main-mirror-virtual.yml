@@ -1,0 +1,34 @@
+name: merge-main-mirror-virtual
+on:
+  push:
+    branches: [feat/mirror-virtual]
+    paths: ['.github/workflows/merge-main-mirror-virtual.yml']
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/mirror-virtual
+          fetch-depth: 0
+      - name: Merge main with verified conflict resolution and remove this workflow
+        env:
+          RES_URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/08f1548a150747c7a3ea93eb4248d1bf_resolved.tgz
+          RES_SHA: 87b71407c41bb9df4a85b3d9433ed19e096ae90f0c1fdbe2e2be5ccb3aeaf41f
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          curl -fsSL "$RES_URL" -o /tmp/resolved.tgz
+          echo "$RES_SHA  /tmp/resolved.tgz" | sha256sum -c -
+          git fetch origin main
+          git merge --no-commit --no-ff origin/main || true
+          tar -xzf /tmp/resolved.tgz
+          git rm -q .github/workflows/merge-main-mirror-virtual.yml
+          git add backend/focus.py backend/tests/test_mirror_virtual.py
+          if git diff --cached --name-only --diff-filter=U | grep -q .; then echo unresolved; exit 1; fi
+          if git grep -nE '^(<<<<<<<|>>>>>>>) ' -- backend frontend; then echo markers; exit 1; fi
+          git commit -qm 'Merge main (#12, #13) into feat/mirror-virtual: focus.py keeps chart_trade and mirror_virtual routers; test for both modes on'
+          git push origin HEAD:feat/mirror-virtual
