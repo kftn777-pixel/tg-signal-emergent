@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import time
 from datetime import timedelta
 from statistics import mean, pstdev
@@ -16,6 +17,9 @@ MIN_TRADES = 50
 _ind_cache: dict = {}
 _thr_cache: dict = {}
 _otc_cache: dict = {}
+OTC_WEIGHTED_TOP_N = 10
+OTC_WEIGHTS_TTL = 60
+_otc_weights_cache: dict = {}
 OTC_REFERENCE_ASSETS = (("EURUSD_otc", "EURUSD"), ("GBPUSD_otc", "GBPUSD"), ("USDJPY_otc", "USDJPY"))
 
 
@@ -29,8 +33,8 @@ def compute(closes: list, highs: list, lows: list) -> dict:
     return {"bbw": round(bbw, 5), "atr": round(mean(trs) / closes[-1] * 100, 5), "pctl": pctl}
 
 
-async def _po_candles(po, asset: str):
-    rows = await asyncio.wait_for(po.client.get_candles(asset, 60, 3600), 10)
+async def _po_candles(po, asset: str, timeframe: int = 60):
+    rows = await asyncio.wait_for(po.client.get_candles(asset, timeframe, max(3600, timeframe * 40)), 10)
     rows = [r for r in rows if r.get("close") is not None]
     return [float(r["close"]) for r in rows], [float(r.get("high", r["close"])) for r in rows], [float(r.get("low", r["close"])) for r in rows]
 
@@ -43,14 +47,14 @@ async def _yahoo_candles(asset: str):
     return [x[0] for x in rows], [x[1] for x in rows], [x[2] for x in rows]
 
 
-async def indicators(po, po_asset: str, asset: str):
+async def indicators(po, po_asset: str, asset: str, timeframe: int = 60):
     """Bollinger width (20,2) and ATR(14) in % of price on 1-minute candles."""
-    cache_key = (id(po.client) if po.connected else "offline", po_asset)
+    cache_key = (id(po.client) if po.connected else "offline", po_asset, timeframe)
     hit = _ind_cache.get(cache_key)
     if hit and time.time() - hit[0] < 30:
         return hit[1]
     res = None
-    srcs = ([("pocket", lambda: _po_candles(po, po_asset))] if po.connected else []) + \
+    srcs = ([("pocket", lambda: _po_candles(po, po_asset, timeframe))] if po.connected else []) + \
            ([("yahoo", lambda: _yahoo_candles(asset))] if not po_asset.endswith("_otc") else [])
     for src, fn in srcs:
         try:
@@ -91,6 +95,58 @@ async def current_otc(uid: str):
             break
     _otc_cache[uid] = (time.time(), result)
     return result
+
+
+async def otc_trade_weights(uid: str) -> list:
+    hit = _otc_weights_cache.get(uid)
+    if hit and time.monotonic() - hit[0] < OTC_WEIGHTS_TTL:
+        return hit[1]
+    rows = await db.trades.aggregate([
+        {"$match": {"user_id": uid, "status": "closed", "kind": "virtual", "strategy": "fixed",
+                    "po_asset": {"$regex": "_otc$"}, "expiry_seconds": {"$gt": 0}}},
+        {"$group": {"_id": {"asset": "$po_asset", "expiry_seconds": "$expiry_seconds"}, "count": {"$sum": 1}}},
+        {"$sort": {"count": -1, "_id.asset": 1, "_id.expiry_seconds": 1}},
+        {"$limit": OTC_WEIGHTED_TOP_N},
+    ]).to_list(OTC_WEIGHTED_TOP_N)
+    # Fixed virtual strategy represents one signal once (not five simulated strategies or a real shadow).
+    weights = [{"asset": r["_id"]["asset"], "expiry_seconds": r["_id"]["expiry_seconds"],
+                "count": r["count"]} for r in rows]
+    _otc_weights_cache[uid] = (time.monotonic(), weights)
+    return weights
+
+
+async def current_weighted_otc(uid: str) -> dict:
+    weights = await otc_trade_weights(uid)
+    if not weights:
+        return {"value": None, "weights": []}
+    sources = _po_sources(uid)
+    po = next((source for source in sources if source.connected), None)
+    if po is None:
+        return {"value": None, "weights": []}
+    values = await asyncio.gather(*(indicators(po, row["asset"], row["asset"].removesuffix("_otc"),
+                                               row["expiry_seconds"]) for row in weights))
+    available = [(row, float(v["bbw"])) for row, v in zip(weights, values)
+                 if v and v.get("bbw") is not None and math.isfinite(float(v["bbw"]))]
+    total = sum(row["count"] for row, _ in available)
+    if not total:
+        return {"value": None, "weights": []}
+    return {"value": round(sum(row["count"] * val for row, val in available) / total, 5),
+            "weights": [{**row, "weight": row["count"] / total} for row, _ in available]}
+
+
+@router.get("/volatility/otc-weighted")
+async def otc_weighted_history(u: dict = Depends(get_current_user)):
+    uid = u["user_id"]
+    cutoff = now().timestamp() - 86400
+    rows = await db.vol_samples.find(
+        {"user_id": uid, "at_ts": {"$gte": cutoff}, "otc_weighted": {"$ne": None}},
+        {"_id": 0, "at": 1, "otc_weighted": 1},
+    ).sort("at", -1).limit(1200).to_list(1200)
+    current = await current_weighted_otc(uid)
+    series = [{"time": row["at"], "value": row["otc_weighted"]} for row in reversed(rows)]
+    if current["value"] is not None:
+        series.append({"time": iso(), "value": current["value"]})
+    return {"series": series, "weights": current["weights"]}
 
 
 async def latest_otc_volatility(uid: str):
@@ -451,15 +507,18 @@ async def sample_loop() -> None:
     """Persist a per-user OTC/market volatility reading every minute so chart lines move between trades."""
     while True:
         try:
-            uids = await db.settings.distinct("user_id", {"$or": [{"tg_channels.0": {"$exists": True}}, {"po_ssid": {"$ne": None}}]})
+            uids = await db.trades.distinct("user_id", {"status": "closed", "kind": "virtual", "strategy": "fixed",
+                                                         "po_asset": {"$regex": "_otc$"}})
             for uid in uids:
-                otc, market = await asyncio.gather(current_otc(uid), current_market(uid))
+                otc, market, weighted = await asyncio.gather(current_otc(uid), current_market(uid), current_weighted_otc(uid))
                 doc = {"user_id": uid, "at": iso(), "at_ts": now().timestamp()}
                 if otc and otc.get("bbw") is not None:
                     doc["otc"] = round(float(otc["bbw"]), 5)
                 if market and market.get("bbw") is not None:
                     doc["market"] = round(float(market["bbw"]), 5)
-                if "otc" in doc or "market" in doc:
+                if weighted["value"] is not None:
+                    doc["otc_weighted"] = weighted["value"]
+                if "otc" in doc or "market" in doc or "otc_weighted" in doc:
                     await db.vol_samples.update_one({"user_id": uid, "at": doc["at"]}, {"$set": doc}, upsert=True)
             await db.vol_samples.delete_many({"at_ts": {"$lt": now().timestamp() - 86400 * 31}})
         except Exception as e:

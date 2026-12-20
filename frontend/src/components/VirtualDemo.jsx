@@ -12,12 +12,10 @@ import ChannelCharts from "@/components/chart/ChannelCharts";
 import { useEffect, useMemo, useState } from "react";
 import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
-import { volatilityChartRows, volatilityPath } from "@/components/chart/volatilityTrace.mjs";
+import { volatilityChartRows, volatilityPath, withWeightedOtc } from "@/components/chart/volatilityTrace.mjs";
 
 const VOL_TRACES = [
-  { key: "vol_trade_otc", label: "OTC · по сделкам", color: "#22D3EE", source: "trade", maxGap: Infinity },
   { key: "vol_trade_market", label: "Не-OTC · по сделкам", color: "#A1A1AA", source: "trade", maxGap: Infinity },
-  { key: "vol_background_otc", label: "OTC · фоновая", color: "#C084FC", source: "background", maxGap: 3 },
   { key: "vol_background_market", label: "Не-OTC · фоновая", color: "#E4E4E7", source: "background", maxGap: 3 },
 ];
 const VOL_LABELS = Object.fromEntries(VOL_TRACES.map(({ key, label }) => [key, label]));
@@ -85,6 +83,15 @@ export default function VirtualDemo({ stats, settings, refresh }) {
   const [showTradeVol, setShowTradeVol] = useState(true);
   const [showBackgroundVol, setShowBackgroundVol] = useState(true);
   const [rec, setRec] = useState(null);
+  const [weighted, setWeighted] = useState({ series: [], weights: [] });
+  useEffect(() => {
+    let active = true;
+    const load = () => api.get("/volatility/otc-weighted")
+      .then(({ data }) => { if (active) setWeighted(data); }).catch(() => {});
+    load();
+    const timer = setInterval(load, 15000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
   const set = settings || stats?.settings;
   useEffect(() => {
     setStopOn(!!set?.vol_stop_otc);
@@ -108,7 +115,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       apply: r.level,
     });
   };
-  const eq = useMemo(() => volatilityChartRows(stats?.equity || []), [stats?.equity]);
+  const eq = useMemo(() => withWeightedOtc(volatilityChartRows(stats?.equity || []), weighted.series), [stats?.equity, weighted.series]);
   const otcNow = stats?.otc_volatility;
   const activeLevel = stopLvl !== "" && !Number.isNaN(parseFloat(stopLvl)) ? parseFloat(stopLvl) : null;
   const chs = byCh ? Object.entries(stats?.channels || {}) : [];
@@ -157,6 +164,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       <div className="flex flex-wrap gap-4 text-[11px] text-zinc-400 mb-1">
         <label className="flex items-center gap-1.5">По сделкам <Switch data-testid="vol-trade-switch" checked={showTradeVol} onCheckedChange={setShowTradeVol} /></label>
         <label className="flex items-center gap-1.5">Фоновая (≈1 мин) <Switch data-testid="vol-background-switch" checked={showBackgroundVol} onCheckedChange={setShowBackgroundVol} /></label>
+        <span className="text-[#FF3B30]" title={(weighted.weights || []).map((w) => `${w.asset} · ${w.expiry_seconds}с: ${(w.weight * 100).toFixed(1)}% (${w.count})`).join("; ") || "Нет текущих данных OTC"}>Волатильность OTC (взвеш.)</span>
         {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, label, color }) => (
           <span key={key} style={{ color }}>{label}</span>
         ))}
@@ -173,7 +181,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
             {stopAreas(eq, stats?.otc_stop_intervals, dom)}
             <Tooltip
               contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
-              formatter={(v, name) => [VOL_LABELS[name] ? `${fmt(v, 3)}%` : `${fmt(v)}`, VOL_LABELS[name] || names[name] || name]}
+              formatter={(v, name) => [name === "vol_weighted_otc" ? `${fmt(v, 3)}%` : VOL_LABELS[name] ? `${fmt(v, 3)}%` : `${fmt(v)}`, name === "vol_weighted_otc" ? "Волатильность OTC (взвеш.)" : VOL_LABELS[name] || names[name] || name]}
               labelFormatter={(l) => `Терминал: ${terminalTick(eq, stats?.time_stats?.tz, l)}${eq[l]?.vol_source === "background" ? " · фоновый замер" : ""}`}
             />
             {Object.keys(STRATEGY_LABELS).map((k) => (
@@ -183,6 +191,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
               <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false}
                 label={endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length])} />
             ))}
+            <Line yAxisId="vol" dataKey="vol_weighted_otc" stroke="#FF3B30" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
             {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, color, source, maxGap, dash }) => (
               <Line key={key} yAxisId="vol" dataKey={key} stroke={color} strokeWidth={1.2} dot={volDot} isAnimationActive={false}
                 shape={({ points }) => <path d={volatilityPath(points, source, maxGap * 60_000)} fill="none" stroke={color} strokeWidth={1.2} strokeDasharray={dash} />} />
@@ -201,7 +210,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       )}
       {shade && <TimeStrip ts={stats?.time_stats} />}
       <SessionLegend tz={stats?.time_stats?.tz} />
-      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-cyan-400">— волатильность OTC</span><span className="text-zinc-400">- - волатильность не-OTC</span>{(stats?.otc_stop_intervals || []).length > 0 && <span className="text-[#FF3B30]">▮ стоп OTC — торговля отключена</span>}</div>
+      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-zinc-500 mt-1" data-testid="equity-volatility-legend"><span className="text-[#FF3B30]" title={(weighted.weights || []).map((w) => `${w.asset} · ${w.expiry_seconds}с: ${(w.weight * 100).toFixed(1)}% (${w.count})`).join("; ")}>— Волатильность OTC (взвеш.)</span><span className="text-zinc-400">- - волатильность не-OTC</span>{(stats?.otc_stop_intervals || []).length > 0 && <span className="text-[#FF3B30]">▮ стоп OTC — торговля отключена</span>}</div>
       <VolBars data={eq} summary={stats?.vol_link} otcStop={{ enabled: stopOn, level: activeLevel, current: otcNow?.bbw }} stopIvs={stats?.otc_stop_intervals || []} />
       <ChannelCharts list={stats?.per_channel} start={start} shade={shade} />
     </Panel>

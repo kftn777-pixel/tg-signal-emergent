@@ -52,3 +52,18 @@ export function volatilityPath(points, source, maxGapMs) {
   }
   return commands.join(" ");
 }
+
+// Mix independently sampled volatility into the chart without waiting for another trade.
+export function withWeightedOtc(rows, series) {
+  const samples = (series || []).filter((s) => s.value != null && Number.isFinite(Date.parse(s.time)));
+  if (!samples.length) return rows;
+  const merged = [...rows, ...samples.map(({ time, value }) => ({ time, vol_weighted_otc: value, vol_source: "weighted" }))]
+    .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+  let balances = {};
+  return merged.map((row, n) => {
+    if (row.vol_source !== "weighted") {
+      balances = { ...balances, ...Object.fromEntries(Object.entries(row).filter(([key]) => key !== "n" && key !== "time" && !key.startsWith("vol_") && key !== "chk")) };
+    }
+    return { ...(row.vol_source === "weighted" ? balances : {}), ...row, n };
+  });
+}
