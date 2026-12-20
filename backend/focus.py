@@ -28,6 +28,14 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("test_session не подключён")
 
+try:
+    import chart_trade
+    chart_trade.install()
+    router.routes.extend(chart_trade.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("chart_trade не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)
