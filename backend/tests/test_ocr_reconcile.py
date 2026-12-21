@@ -587,3 +587,98 @@ def test_two_ocr_fills_of_one_entry_at_the_same_time_make_one_bet(osim):
     r1, r2 = asyncio.run(go())
     assert sorted([r1["action"], r2["action"]]) == ["added", "duplicate"], (r1, r2)
     assert bets(osim) == [("10:47", "EURUSD_otc", "put")]
+
+
+# ── production audit 21.12 ──────────────────────────────────────────────────────────────────────────────────────
+
+OVERLAP_AI = {"is_signal": False, "is_overlap": True, "multiplier": None}
+
+
+async def old_trade(sm, asset, direction, minutes_ago, overlap_depth=None):
+    p = {"is_signal": True, "asset": asset, "otc": True, "direction": direction, "expiry_seconds": 60, "entry_time": None,
+         "po_asset": asset + "_otc", "session": True, **({"overlap": {"depth": overlap_depth, "multiplier": 2}} if overlap_depth else {})}
+    sid = f"old-{asset}-{minutes_ago}"
+    await sm.db.signals.insert_one({"id": sid, "user_id": UID, "channel": "GOODTRADE СИГНАЛЫ", "channel_id": CH, "source": "telegram",
+                                    "text": "old", "status": "done", "parsed": p, "note": "",
+                                    "received_at": datetime.fromtimestamp(sm.clock.t - 60 * minutes_ago, timezone.utc).isoformat()})
+    return sid
+
+
+@pytest.mark.parametrize("caption,extra", [
+    ("Третье перекрытие CAD/JPY OTC продажа M1", {}),
+    ("Третье перекрытие", {"image_pair": {"asset": "CADJPY", "otc": True}, "image_direction": "put"}),
+], ids=["caption", "screenshot-ocr"])
+def test_overlap_takes_pair_and_direction_from_caption_not_previous_session_chain(osim, monkeypatch, caption, extra):
+    """21.12: «Третье перекрытие CAD/JPY OTC продажа M1» was traded as CADCHF call — the chain of the previous session's pair."""
+    async def ai(text, memory=None):
+        return dict(OVERLAP_AI) if "перекрытие" in text else {"is_signal": False}
+
+    monkeypatch.setattr(engine, "parse_signal", ai)
+
+    async def go():
+        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": True})
+        await go_to(osim, "10:46:05")
+        await old_trade(osim, "CADCHF", "call", 12)
+        await post(osim, "CAD/JPY OTC")
+        await go_to(osim, "10:47:20")
+        shot = {**gt.IMG, "image_caption": caption, "image_excerpt": "CAD/JPY OTC; 10:47:02 UTC+3; ▼", **extra}
+        r, _ = await post(osim, caption + "\nCAD/JPY OTC продажа M1", extra=shot, posted=osim.clock.t - 10)
+        await go_to(osim, "10:49:00")
+        return await doc(osim, r["id"])
+
+    d = asyncio.run(go())
+    assert bets(osim) == [("10:47", "CADJPY_otc", "put")], d
+    assert d["parsed"]["po_asset"] == "CADJPY_otc" and d["parsed"]["direction"] == "put" and not d["parsed"].get("overlap")
+    assert "CADJPY" in d["stated_note"]
+
+
+def test_overlap_chain_of_the_same_pair_keeps_its_step_but_caption_direction_wins(osim, monkeypatch):
+    async def ai(text, memory=None):
+        return dict(OVERLAP_AI) if "перекрытие" in text else {"is_signal": False}
+
+    monkeypatch.setattr(engine, "parse_signal", ai)
+
+    async def go():
+        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": True})
+        await go_to(osim, "10:46:05")
+        await post(osim, "CAD/JPY OTC")
+        await old_trade(osim, "CADCHF", "call", 1)
+        cj = await old_trade(osim, "CADJPY", "call", 2, overlap_depth=1)
+        await go_to(osim, "10:47:20")
+        r, _ = await post(osim, "Второе перекрытие CAD/JPY OTC продажа M1\nCAD/JPY OTC продажа M1",
+                          extra={**gt.IMG, "image_caption": "Второе перекрытие CAD/JPY OTC продажа M1", "image_pair": {"asset": "CADJPY", "otc": True},
+                                 "image_direction": "put", "image_excerpt": "CAD/JPY OTC; 10:47:02 UTC+3"}, posted=osim.clock.t - 10)
+        await go_to(osim, "10:49:00")
+        return cj, await doc(osim, r["id"])
+
+    cj, d = asyncio.run(go())
+    # chained to our CADJPY trade (not the newer CADCHF one), the caption's put beats the chain's call
+    # (the fake source signal has no trades, so execute() places nothing: «нет исходной ставки для перекрытия»)
+    assert d["parsed"]["po_asset"] == "CADJPY_otc" and d["parsed"]["direction"] == "put", d
+    assert d["parsed"]["overlap"]["prev_signal_id"] == cj and d["parsed"]["overlap"]["depth"] == 2
+    assert not [b for b in bets(osim) if b[1] != "CADJPY_otc" or b[2] != "put"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "session"])
+def test_screenshot_entry_at_0936_arriving_0936_28_is_not_moved_to_the_next_candle(osim, monkeypatch, mode):
+    """21.12: «С первого раза … вход 09:36» delivered at 09:36:28 must not become a 09:37 bet."""
+    async def ahead_open(uid, chat_id, text, tz=None):
+        return {"type": "open", "direction": "put", "time": "09:36", "overlap": False, "expiry": 60, "plan_win": None, "plan_loss": None, "ai": True}
+
+    monkeypatch.setattr(ahead, "read", ahead_open)
+    gt.at(osim, datetime(2026, 12, 21, 9, 30, 0, tzinfo=gt.MSK))
+
+    async def go():
+        await gt.seed(osim, parse_mode=mode, ch_over={"candle_sync": True})
+        await go_to(osim, "09:30:05")
+        await post(osim, "AUD/USD OTC")
+        await go_to(osim, "09:36:28")
+        shot = {**gt.IMG, "image_pair": {"asset": "AUDUSD", "otc": True}, "image_direction": "put", "image_entry_time": "09:36",
+                "image_caption": "С первого раза", "image_ai_seconds": 12.0, "image_excerpt": "AUD/USD OTC; вход 09:36; ▼ 5,000 ₽"}
+        r, _ = await post(osim, "С первого раза\nAUD/USD OTC продажа M1 вход 09:36", extra=shot, posted=osim.clock.t - 14)
+        await go_to(osim, "09:39:00")
+        return await doc(osim, r["id"])
+
+    d = asyncio.run(go())
+    assert [b for b in bets(osim) if b[0] == "09:37"] == [], (bets(osim), d)
+    assert bets(osim) == [] and d["status"] == "skipped" and "не переносим" in d["note"], d
