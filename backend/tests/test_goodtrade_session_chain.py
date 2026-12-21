@@ -345,8 +345,9 @@ def test_late_text_chain_with_slow_po_ticks_trades_every_entry(sim, mirror, char
 
     entries, virt, pocket, rows = asyncio.run(go())
     assert not [r for r in rows if "Нет цены свечи трейдера" in r[3]], rows
-    # the first late entry is skipped by design (no mid-candle entry); every following candle is traded by the plan
-    assert [m for m, _ in virt] == entries[1:] + ["10:51"], (virt, rows)
+    # the first late entry is not entered on PO (no mid-candle entry) but repeated virtually from PO price history (first entry of
+    # the session); every following candle is traded by the plan
+    assert [m for m, _ in virt] == entries + ["10:51"], (virt, rows)
     assert [m for m, _ in pocket] == entries[1:] + ["10:51"], (pocket, rows)
     assert not [r for r in rows if r[1] == "skipped" and r[2].startswith("В ")], rows
 
@@ -591,5 +592,6 @@ def test_slow_plan_message_still_enters_at_next_boundary(sim):
         return r, await virtual_entries(sim)
 
     r, virt = asyncio.run(go())
-    assert r["status"] == "ignored" and "План трейдера" in r["note"]
-    assert [m for m, _ in virt] == ["10:48"]
+    # 40 s into 10:47 and the session's first entry: repeated virtually from price history, the plan enters 10:48 at the boundary
+    assert r["status"] == "executing" and r["note"].startswith("Первый вход трейдера 10:47")
+    assert [m for m, _ in virt] == ["10:47", "10:48"]

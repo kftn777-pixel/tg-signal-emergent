@@ -237,6 +237,9 @@ async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> 
     for t in ours_src:
         k = (t["asset"].replace("_otc", ""), _minute_of(t, tz))
         ours.setdefault(k, []).append(t)
+    # the trader's first entry the bot learnt about late: repeated virtually from PO price history (no PO bet by default)
+    hist = {(t["asset"].replace("_otc", ""), _minute_of(t, tz)): t for t in virt if t.get("first_entry")}
+    by_history = 0
     plan_rows = {x["text"][6:11]: x for x in sigs if x["text"].startswith("[план")}
     lines, matched, divergences = [], 0, []
     for n, (k, te) in enumerate(sorted(trader.items(), key=lambda kv: (kv[1]["day"], kv[1]["minute"])), 1):
@@ -256,8 +259,20 @@ async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> 
                     + (f" {t['profit']:+.2f}" if t.get("profit") is not None else ""))
             if len(mine) > 1:
                 body += f"\n  ⚠️ Дубль: {len(mine)} ставки на эту свечу"
+            if t.get("first_entry_late"):
+                body += f"\n  Первый вход трейдера: PO с экспирацией {t.get('expiry')} с (остаток его свечи), виртуально — по истории цен"
             if not same:
                 divergences.append(f"{te['minute']} {te['asset']}: трейдер {DIR_RU[te['direction']]}, мы {DIR_RU.get(t['direction'], '?')}")
+        elif k in hist:
+            t = hist[k]
+            same = t["direction"] == te["direction"]
+            matched += same
+            by_history += same
+            po_note = by_sig.get(t["signal_id"], {}).get("first_entry_po") or "PO: не входили"
+            body = (f"  Мы: первый вход трейдера повторён по истории цен (виртуально, вход {datetime.fromisoformat(t['opened_at']).astimezone(tz):%H:%M:%S}, "
+                    f"сообщение через {t.get('message_lag_s', 0):g} с) {DIR_RU.get(t['direction'], '?')} {t['amount']:g} → "
+                    f"{RES.get(t.get('result'), t.get('status') or 'открыта')}" + (f" {t['profit']:+.2f}" if t.get("profit") is not None else "")
+                    + f"\n  {po_note}")
         else:
             other = [(a, v[0]) for (a, m), v in ours.items() if m == te["minute"] and a != te["asset"]]
             row = plan_rows.get(te["minute"])
@@ -287,7 +302,8 @@ async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> 
     a, b = datetime.fromisoformat(logs[0]["started_at"]).astimezone(tz), datetime.fromisoformat(logs[-1].get("ended_at") or iso()).astimezone(tz)
     pairs = " → ".join(lg["asset"] for lg in logs)
     summ = [f"🧾 Итог сессии {logs[-1].get('title') or ''} · {a:%d.%m %H:%M}–{b:%H:%M} · {pairs}",
-            f"Точность: повторили {matched} из {total} входов трейдера (та же пара, направление и свеча) — {round(matched / total * 100) if total else 0}%",
+            f"Точность: повторили {matched} из {total} входов трейдера (та же пара, направление и свеча) — {round(matched / total * 100) if total else 0}%"
+            + (f"; из них по истории цен (без PO): {by_history}" if by_history else ""),
             "Трейдер: " + (f"«{claim['won']} из {claim['total']}»" if claim else "итог не назван") + f", входов {total}",
             f"Мы (PO): {w} W / {lo} L, прибыль {round(sum(t.get('profit') or 0 for t in pocket), 2):+.2f}; виртуально {round(sum(t.get('profit') or 0 for t in virt), 2):+.2f}",
             f"Лишних входов: {len(extra)}, дублей: {sum(len(v) > 1 for v in ours.values())}"]

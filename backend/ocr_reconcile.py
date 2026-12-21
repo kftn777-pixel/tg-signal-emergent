@@ -114,9 +114,15 @@ async def note_window(uid: str, chkey: str, text: str, s: dict) -> None:
         await db.ocr_windows.update_one({"_id": wid}, {"$set": {"until": time.time(), "closed_at": iso()}})
         return
     m = ANNOUNCE_RX.search(t)
-    if not m:
-        return
-    hh, mm = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    if m:
+        hh, mm = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    else:
+        # «В 16:00 МСК продолжим работу» — the same start announcement without the word «сессия»
+        from session_parser import announce_time
+        at = announce_time(t)
+        if not at:
+            return
+        hh, mm = at.split(":")
     if int(hh) > 23 or int(mm) > 59:
         return
     local = datetime.fromtimestamp(time.time(), _tz(s))
