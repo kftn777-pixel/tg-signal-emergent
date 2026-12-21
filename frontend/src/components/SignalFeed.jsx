@@ -22,8 +22,17 @@ const STATUS = {
   error: ["Ошибка", "text-[#FF3B30]"],
 };
 
+// Session messages that are not bets themselves but are not «not a signal» either
+const ROLE = {
+  first_entry: ["Вход трейдера", "text-[#00E676]"],
+  first_plan: ["План входа", "text-sky-400"],
+  confirm: ["Подтверждение", "text-zinc-300"],
+  plan: ["План трейдера", "text-sky-400"],
+  session: ["Сессия", "text-sky-300"],
+};
+
 function SignalRow({ s }) {
-  const [label, cls] = STATUS[s.status] || [s.status, "text-zinc-400"];
+  const [label, cls] = (s.role && s.status !== "error" && ROLE[s.role]) || STATUS[s.status] || [s.status, "text-zinc-400"];
   const p = s.parsed || {};
   return (
     <div data-testid={`signal-row-${s.id}`} className="px-3 py-2 border-b border-zinc-800 fade-in hover:bg-zinc-900">

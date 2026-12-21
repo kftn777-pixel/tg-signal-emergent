@@ -507,7 +507,9 @@ def test_goodtrade_session_2026_12_20_replay_with_ocr_has_no_regression(osim, mo
     ids, docs, virt, pocket, res = asyncio.run(go())
     # 15:05/15:06 were mid-candle screenshot entries before: a candle-synced session now enters only at the candle boundary
     expected = [("15:02", "put"), ("15:03", "put"), ("15:04", "call")]
-    assert pocket == expected and virt == expected, (pocket, virt)
+    # the session's first entry (screenshot 15:01:02, delivered 15:01:36) is repeated virtually from price history, never on PO;
+    # the OCR copy of it is the same entry (one virtual trade per candle)
+    assert pocket == expected and virt == [("15:01", "put")] + expected, (pocket, virt)
     # every text message got an OCR copy; none of them added a bet (texts were all read by the feed)
     texts = [m for m in gt.SESSION_1220 if m[0] != "RESTART" and not m[3]]
     assert len(sim_.rendered) == len(texts)  # the announcement opens the window and is copied too
@@ -679,6 +681,8 @@ def test_screenshot_entry_at_0936_arriving_0936_28_is_not_moved_to_the_next_cand
         await gt.seed(osim, parse_mode=mode, ch_over={"candle_sync": True})
         await go_to(osim, "09:30:05")
         await post(osim, "AUD/USD OTC")
+        await go_to(osim, "09:35:20")
+        await post(osim, "В 09:35 открыли покупку")  # the session's first entry (repeated virtually): 09:36 is a later one
         await go_to(osim, "09:36:28")
         shot = {**gt.IMG, "image_pair": {"asset": "AUDUSD", "otc": True}, "image_direction": "put", "image_entry_time": "09:36",
                 "image_caption": "С первого раза", "image_ai_seconds": 12.0, "image_excerpt": "AUD/USD OTC; вход 09:36; ▼ 5,000 ₽"}

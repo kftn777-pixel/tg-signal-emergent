@@ -276,15 +276,18 @@ def test_entry_outside_window_is_skipped_not_sent_mid_minute(sim, monkeypatch):
 
 
 def test_late_entry_message_is_confirmation_not_moved_to_next_candle(sim):
-    """Trader's entry (text or screenshot) arriving 20 s into its candle: no mid-candle bet and no shift to the next boundary."""
+    """Trader's entry (text or screenshot) arriving 20 s into its candle: no mid-candle bet and no shift to the next boundary.
+    The session's first one is repeated virtually from price history; a later one (non-first) stays a plain confirmation."""
     async def go():
         await seed(sim, candle_sync=True)
-        await replay(sim, [(sim.start + timedelta(seconds=5), "EUR/USD OTC"), (minute(sim, 1) + timedelta(seconds=20), "В 10:47 открыл покупку")])
-        return await sim.db.signals.find_one({"text": "В 10:47 открыл покупку"}, {"_id": 0})
+        await replay(sim, [(sim.start + timedelta(seconds=5), "EUR/USD OTC"), (minute(sim, 1) + timedelta(seconds=20), "В 10:47 открыл покупку"),
+                           (minute(sim, 2) + timedelta(seconds=20), "В 10:48 открыл покупку")])
+        return [await sim.db.signals.find_one({"text": t}, {"_id": 0}) for t in ("В 10:47 открыл покупку", "В 10:48 открыл покупку")]
 
-    sig = asyncio.run(go())
+    first, sig = asyncio.run(go())
+    assert first["status"] == "done" and first["role"] == "first_entry" and first["note"].startswith("Первый вход трейдера 10:47"), first
     assert sig["status"] == "ignored" and "не переносим" in sig["note"] and "подтверждение" in sig["note"], sig
-    assert sig["trader_entry"]["minute"] == "10:47" and sig["trader_entry"]["direction"] == "call"
+    assert sig["trader_entry"]["minute"] == "10:48" and sig["trader_entry"]["direction"] == "call"
     assert not sim.po.placed
 
 

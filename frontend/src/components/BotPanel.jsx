@@ -160,7 +160,7 @@ export default function BotPanel({ status, settings, refresh }) {
     refresh();
   };
   const save = async () => {
-    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report, sequential: !!f.sequential, trade_windows_on: !!f.trade_windows_on, trade_windows: cleanWindows(f.trade_windows) };
+    const body = { strategy: f.strategy, priority: f.priority || "signal", signal_tz: f.signal_tz, auto_disable_manual: !!f.auto_disable_manual, morning_advice: f.morning_advice ?? true, notify_pocket: !!f.notify_pocket, notify_virtual: !!f.notify_virtual, daily_report: !!f.daily_report, sequential: !!f.sequential, trade_windows_on: !!f.trade_windows_on, trade_windows: cleanWindows(f.trade_windows), first_entry_late_po: !!f.first_entry_late_po };
     NUM_FIELDS.forEach((k) => { if (f[k] !== "" && f[k] !== undefined) body[k] = Number(f[k]); });
     if (!f.auto_disable_manual) { delete body.auto_disable_wr; delete body.auto_disable_min; }
     const r = await call(() => api.put("/settings", body), "Настройки сохранены");
@@ -220,6 +220,13 @@ export default function BotPanel({ status, settings, refresh }) {
           <Num k="virtual_payout" label="Выплата демо %" f={f} set={set} />
           <Num k="max_overlaps" label="Перекрытий подряд" f={f} set={set} />
           <Num k="plan_series_max_overlaps" label="Перекрытий в серии плана (Goodtrade)" f={f} set={set} />
+          <label className="col-span-2 flex items-start justify-between gap-2 text-xs border border-zinc-800 p-2">
+            <span>
+              Опоздавший первый вход трейдера — ставка в Pocket Option на остаток его свечи
+              <span className="block text-[10px] text-zinc-500">Выключено: первый вход, о котором трейдер написал поздно, повторяется только виртуально по истории цен PO. Включено: ещё и ставка на активный счёт с экспирацией до закрытия свечи трейдера (если опоздание ≤ 45 с и осталось ≥ 5 с). Экспирация в секундах не проверена на живом счёте.</span>
+            </span>
+            <Switch data-testid="setting-first_entry_late_po" checked={!!f.first_entry_late_po} onCheckedChange={(v) => set("first_entry_late_po", v)} className="scale-75 shrink-0 data-[state=checked]:bg-[#00E676]" />
+          </label>
           <Num k="max_loss_streak" label="Блок после N LOSS (0 — нет)" f={f} set={set} />
           <Num k="loss_block_hours" label="Время блокировки, ч" f={f} set={set} />
           <AutoDisable f={f} set={set} setF={setF} />

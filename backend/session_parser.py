@@ -50,11 +50,67 @@ REP_OV = re.compile(r"(со?\s*(?:перв\w*\s*|втор\w*\s*|трет\w*\s*)?
 REP_LOSS = re.compile(r"(минус|не\s*зашл|зафиксир\w*\s+убыт|убыток|❌|\bloss\b|стоп\s*лосс)", re.I)
 REP_WIN = re.compile(r"^\s*(?:\+|плюс|профит|✅|win\b|зашла|сделка\s+зашла|есть\s+плюс|в\s+плюс)", re.I)
 STOP = re.compile(r"(зафиксир\w*\s+убыт|закончим|стоп\b|меняем\s+(валютную\s+)?пару|меняю\s+пару)", re.I)
+# Session start: «В этом 09:30 мск проведем торговую сессию», «В 16:00 МСК продолжим работу», «Торговая сессия в 17:00»
+HM = r"(\d{1,2})[:.](\d{2})"
+ANNOUNCE = re.compile(r"(?:^|[^\d:.])" + HM + r"(?![:.]\d)\s*(?:\(?\s*(?:по\s+)?(?:мск|msk)\s*\)?)?[^.!?\n]{0,30}?\b(?:провед[её]м|проводим|продолжим|продолжаем"
+                      r"|начн[её]м|начинаем|стартуем|старт)\b[^.!?\n]{0,30}?(?:сесси|работ|торгов)"
+                      r"|(?:сесси\w*|торговл\w*)\s+(?:начн[её]тся\s+|начинается\s+|стартует\s+|будет\s+|продолжится\s+)?(?:в|с)\s+" + HM, re.I)
+# First-entry warning: «в 17:04 откроем покупку», «будем заходить на продажу», «первую сделку откроем на покупку», «начнём с продажи»
+FUT = (r"(?:откро\w*|открываем|буд(?:ем|у)\s+(?:заходить|входить|открывать|брать|работать)|зайд[её]м|войд[её]м|начн[её]м|начинаем"
+       r"|стартуем|перв\w+\s+(?:сделк\w*|вход\w*)|готовимся|планиру\w*{now})")
+FDIR = r"(покупк\w*|продаж\w*|покупать|продавать|купим|продадим|вверх|вниз|call|put|buy|sell)\b"
+
+
+def _warn_rx(now: str):
+    f = FUT.format(now=now)
+    return re.compile(f + r"[^.!?\n]{0,40}?" + FDIR + r"|" + FDIR + r"[^.!?\n]{0,25}?" + f + r"|буд(?:ем|у)\s+(покупать|продавать)\b", re.I)
+
+
+WARN = _warn_rx("")
+WARN_TIMED = _warn_rx("|заходим|входим")  # «входим в покупку» alone is an entry now; with a time it is a warning
+WARN_SHORT = re.compile(r"^\s*(?:в\s*)?(\d{1,2})[ :.](\d{2})\s*[,—–-]?\s*(?:на\s+)?(покупк[ауи]|продаж[ауи]|вверх|вниз|купим|продадим)\s*[.!]?\s*$", re.I)
+WARN_TIME = re.compile(r"(?:^|[^\d:.])(?:в\s*)?(\d{1,2})[ :.](\d{2})(?![:.]?\d)")
+PAST = re.compile(r"открыл|открыли|купил|продал|зашл|зашёл|зашел|зафиксир|фиксир", re.I)
 
 
 def _dir(word: str) -> str:
     w = word.lower()
     return "call" if w.startswith(("куп", "покуп", "вверх", "выше", "call")) else "put"
+
+
+def announce_time(text: str) -> str | None:
+    """Start time of a trading session the trader announces in advance («В этом 09:30 мск проведем торговую сессию»)."""
+    t = " ".join((text or "").split())
+    if re.search(r"если|открыл", t, re.I):
+        return None
+    m = ANNOUNCE.search(t)
+    if not m:
+        return None
+    hh, mm = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    return f"{int(hh):02d}:{mm}" if int(hh) < 24 and int(mm) < 60 else None
+
+
+def first_warning(text: str) -> dict | None:
+    """The trader warns in advance how the session's first entry goes: direction, maybe its time and pair (no «если», no past tense)."""
+    t = " ".join((text or "").split())
+    if re.search(r"\bесли\b|в\s+случае", t, re.I) or PAST.search(t) or len(t) > 220:
+        return None
+    m = WARN_SHORT.match(t)
+    if m:
+        out = {"type": "first_plan", "direction": _dir(m.group(3)), "time": f"{int(m.group(1)):02d}:{m.group(2)}"}
+    else:
+        tm = WARN_TIME.search(t)
+        tm = tm if tm and int(tm.group(1)) < 24 and int(tm.group(2)) < 60 else None
+        w = (WARN_TIMED if tm else WARN).search(t)
+        if not w:
+            return None
+        word = (w.group(1) or w.group(2) or w.group(3)).lower()
+        d = "call" if word in ("buy", "call") or word.startswith(("покуп", "куп", "вверх")) else "put"
+        out = {"type": "first_plan", "direction": d, "time": f"{int(tm.group(1)):02d}:{tm.group(2)}" if tm else None}
+    p = CAP_PAIR.search(t)
+    if p:
+        out.update(asset=(p.group(1) + p.group(2)).upper(), otc=bool(p.group(3)))
+    return out
 
 
 def parse_session(text: str):
@@ -63,6 +119,12 @@ def parse_session(text: str):
     m = PAIR.match(t)
     if m:
         return {"type": "pair", "asset": (m.group(1) + m.group(2)).upper(), "otc": bool(m.group(3))}
+    at = announce_time(t)
+    if at:
+        return {"type": "announce", "time": at}
+    fw = first_warning(t)
+    if fw:
+        return fw
     out = {}
     o = OPEN.search(t) or OPEN_OV.search(t)
     if not o and OPEN_BUY.search(t):
