@@ -138,7 +138,14 @@ class PocketManager:
 
     async def place(self, asset: str, direction: str, amount: float, expiry: int) -> str:
         fn = self.client.buy if direction == "call" else self.client.sell
-        trade_id, _ = await fn(asset, amount, expiry)
+        trade_id, deal = await fn(asset, amount, expiry)
+        try:
+            # opening order as the broker confirmed it (openPrice = our entry price on PO); read once by the engine
+            self.opened = {**(getattr(self, "opened", None) or {}), str(trade_id): dict(deal)}
+            if len(self.opened) > 50:
+                self.opened = dict(list(self.opened.items())[-50:])
+        except (TypeError, ValueError):
+            pass
         return str(trade_id)
 
     async def check_win(self, trade_id: str, timeout: int) -> dict:

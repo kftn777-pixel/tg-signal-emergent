@@ -6,23 +6,45 @@ T = r"(\d{1,2})[ :.](\d{2})"
 
 PAIR = re.compile(r"^\s*([A-Z]{3})\s*/\s*([A-Z]{3})\s*(OTC|ОТС)?\s*$", re.I)
 OPEN = re.compile(r"(?:^|\b)(?:в?\s*" + T + r"\s*)?,?\s*открыл[аи]?\s+(перекрыти[еяй]\s+)?(покупк[уаи]|продаж[уаи])", re.I)
+OPEN_BUY = re.compile(r"^\s*(?:в\s*)?" + T + r"\s*,?\s*(купил|продал)[аи]?\b", re.I)
 OPEN_OV = re.compile(r"^\s*в?\s*" + T + r"\s*,?\s*(перекрыти[еяй])\s+(покупк[уаи]|продаж[уаи])", re.I)
-SUBJ = r"(?:(?:сделка|свеча|позиция|она)\s+)?"
+# subject before «зайдёт»: «сделка», «кто-то», typos like «телка» — any single word except «не»
+SUBJ = r"(?:(?!не\b)[а-яёa-z]+(?:-[а-яё]+)?\s+)?"
 GOOD = r"(?:зайд[её]т|заходит|войд[её]т|входит)"
 DIRW = r"(купим|куплю|покупать|покупк[уаи]|продадим|продам|продавать|продаж[уаи]|вверх|вниз|выше|ниже|call|put)"
+# time written after the direction: «продадим ещё раз 09:34», «купим в 09:33»
+TAIL = r"(?:\s*,?\s*(?:в\s*)?(?P<th>\d{1,2})[ :.](?P<tm>\d{2}))?"
 PREP = r"(?:\b(?:в|на)\b\s*)?"
 TIMEG = r"(?:(\d{1,2})[ :.](\d{2}))?"
 SEP = r"[\s,.;:—–-]*(?:то\s+)?"
 ENTRYW = r"(?:вход(?:им|ить)?\s+(?:в\s+|на\s+)?)?"
 IF = r"(?:если|в\s+случае,?\s+если|в\s+случае,?\s+когда)\s+"
-OVW = r"(?:перекрыти[еяй]|перекрываем|догон)"
+OVW = r"(?:перекрыти(?:ем|е|я|й)(?:\s+и)?|перекрываем|догон)"
 WIN = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))" + SEP + PREP + TIMEG
-                 + r"\s*(?:ещ[её]\s+раз\s+)?(?:будем\s+)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?", re.I)
+                 + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?" + TAIL, re.I)
+# «если зайдёт — ещё раз / повторим» without a direction word = the same direction as the current entry
+WIN_SAME = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))" + SEP + PREP + TIMEG
+                      + r"\s*(?:ещ[её]\s+раз|повтор\w*)" + TAIL + r"(?![^,.;]*?" + DIRW + r")", re.I)
 # «если не зайдёт, в 10:48 перекрытие покупка» and «если не зайдёт, перекрытие в 10:48 покупка»
 LOSS = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))" + SEP
-                  + r"(?P<ov1>" + OVW + r"\s+)?" + PREP + TIMEG + r"\s*(?:ещ[её]\s+раз\s+)?" + ENTRYW + r"(?P<ov2>" + OVW + r"\s+)?" + DIRW, re.I)
-LOSS_STOP = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))[^.]*?(зафиксир|фиксир|понаблюда|стоп)", re.I)
+                  + r"(?P<ov1>" + OVW + r"\s+)?" + PREP + TIMEG + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?)?" + ENTRYW + r"(?P<ov2>" + OVW + r"\s+)?" + DIRW + TAIL, re.I)
+# Branch announced without a direction («если не зайдёт — перекрытие»): the bot must not invent one
+LOSS_NODIR = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))" + SEP
+                        + r"(?:" + PREP + TIMEG + r"\s*)?" + OVW, re.I)
+WIN_COND = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))", re.I)
+WIN_STOP = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))[^.]*?(зафиксир|фиксир|понаблюда|стоп|закончим|заканчиваем)", re.I)
+LOSS_STOP = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))[^.]*?(зафиксир|фиксир|понаблюда|стоп|не\s+пойд|отказат)", re.I)
 END = re.compile(r"(закончим|заканчиваем|на сегодня вс[её]|конец сессии|сессия окончена|сессию заверш)", re.I)
+NUMW = {"один": 1, "одну": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8,
+        "девять": 9, "десять": 10, "одного": 1, "двух": 2, "трёх": 3, "трех": 3, "четырёх": 4, "четырех": 4, "пяти": 5, "шести": 6,
+        "семи": 7, "восьми": 8, "девяти": 9, "десяти": 10}
+NUM = r"(\d{1,2}|" + "|".join(sorted(NUMW, key=len, reverse=True)) + r")"
+CLAIM = re.compile(NUM + r"\s+из\s+" + NUM, re.I)
+CAP_PAIR = re.compile(r"\b([A-Z]{3})\s*/\s*([A-Z]{3})\s*(OTC|ОТС)?", re.I)
+CAP_DIR = re.compile(r"\b(покупк[аиу]|продаж[аиу]|купить|продать|вверх|вниз)\b", re.I)
+CAP_OV = re.compile(r"(перв\w*|втор\w*|трет\w*|четв\w*)?\s*перекрыти", re.I)
+CAP_TIME = re.compile(r"вход\s*(?:в\s*)?(\d{1,2})[ :.](\d{2})", re.I)
+ORD = {"перв": 1, "втор": 2, "трет": 3, "четв": 4}
 REP_FIRST = re.compile(r"(с\s*первого\s*раза|сразу\s*зашл|без\s*перекрыти)", re.I)
 REP_OV = re.compile(r"(со?\s*(?:перв\w*\s*|втор\w*\s*|трет\w*\s*)?перекрыти|перекрытие\s*зашло|с\s*догона)", re.I)
 REP_LOSS = re.compile(r"(минус|не\s*зашл|зафиксир\w*\s+убыт|убыток|❌|\bloss\b|стоп\s*лосс)", re.I)
@@ -43,7 +65,11 @@ def parse_session(text: str):
         return {"type": "pair", "asset": (m.group(1) + m.group(2)).upper(), "otc": bool(m.group(3))}
     out = {}
     o = OPEN.search(t) or OPEN_OV.search(t)
-    if not o:
+    if not o and OPEN_BUY.search(t):
+        b = OPEN_BUY.search(t)
+        out.update(type="open", direction="call" if b.group(3).lower().startswith("куп") else "put", overlap=False,
+                   time=f"{int(b.group(1)):02d}:{b.group(2)}", expiry=None)
+    if not o and not out:
         t_open = re.sub(r"если[^.]*", "", t, flags=re.I)
         m_now = re.search(r"вход(?:им|\s+сейчас)?\s+(?:в\s+)?" + DIRW + r"\b|сейчас\s+" + DIRW, t_open, re.I)
         if m_now:
@@ -55,21 +81,71 @@ def parse_session(text: str):
                    expiry=exp if exp and 5 <= exp <= 3600 else None)
     w = WIN.search(t)
     if w:
-        out["plan_win"] = {"time": f"{int(w.group(1)):02d}:{w.group(2)}" if w.group(1) else None, "direction": _dir(w.group(3))}
-        if not o and "ещ" in t[w.start():w.end()].lower():
-            out.update(type="open", direction=out["plan_win"]["direction"], overlap=False, time=None, implied=True)
+        out["plan_win"] = {"time": _hm(w.group(1), w.group(2)) or _hm(w.group("th"), w.group("tm")), "direction": _dir(w.group(3))}
+    elif out.get("direction") and WIN_SAME.search(t):
+        ws = WIN_SAME.search(t)
+        out["plan_win"] = {"time": _hm(ws.group(1), ws.group(2)) or _hm(ws.group("th"), ws.group("tm")), "direction": out["direction"], "same": True}
+        w = ws
+    if w and not o and not out.get("type") and "ещ" in t[w.start():w.end()].lower():
+        out.update(type="open", direction=out["plan_win"]["direction"], overlap=False, time=None, implied=True)
     lo = LOSS.search(t)
     if lo:
-        out["plan_loss"] = {"time": f"{int(lo.group(2)):02d}:{lo.group(3)}" if lo.group(2) else None,
+        out["plan_loss"] = {"time": _hm(lo.group(2), lo.group(3)) or _hm(lo.group("th"), lo.group("tm")),
                             "direction": _dir(lo.group(5)), "overlap": bool(lo.group("ov1") or lo.group("ov2"))}
     elif LOSS_STOP.search(t):
         out["plan_loss"] = {"stop": True}
     if out:
+        gap = {}
+        if not w and WIN_COND.search(t) and not WIN_STOP.search(t):
+            gap["win"] = "в тексте нет направления"
+        if not lo and "plan_loss" not in out and LOSS_NODIR.search(t):
+            gap["loss"] = "перекрытие без направления"
+        if gap:
+            out["branch_gap"] = gap
         out.setdefault("type", "plan")
         return out
     if STOP.search(t) and len(t) < 160:
-        return {"type": "stop", "end": bool(END.search(t))}
+        return {"type": "stop", "end": bool(END.search(t)), **({"claim": trader_claim(t)} if trader_claim(t) else {})}
+    if END.search(t) and not re.search(r"если|открыл", t, re.I):
+        # «Закончим на этом, за сессию забрали пять из пяти…» — long closing message is still the end of the session
+        return {"type": "stop", "end": True, **({"claim": trader_claim(t)} if trader_claim(t) else {})}
     return None
+
+
+def _hm(h, m):
+    return f"{int(h):02d}:{m}" if h else None
+
+
+def trader_claim(text: str):
+    """«забрали пять из пяти» → {"won": 5, "total": 5}."""
+    m = CLAIM.search(text or "")
+    if not m:
+        return None
+    val = lambda x: int(x) if x.isdigit() else NUMW.get(x.lower())  # noqa: E731
+    won, total = val(m.group(1)), val(m.group(2))
+    return {"won": won, "total": total} if won is not None and total and won <= total else None
+
+
+def parse_shot_caption(text: str) -> dict:
+    """Caption of the trader's deal screenshot: «Третье перекрытие / CAD/JPY OTC продажа M1», «С первого раза … вход 09:36»."""
+    t = " ".join((text or "").split())
+    out = {}
+    m = CAP_PAIR.search(t)
+    if m:
+        out.update(asset=(m.group(1) + m.group(2)).upper(), otc=bool(m.group(3)))
+    d = CAP_DIR.search(t)
+    if d:
+        out["direction"] = "call" if d.group(1).lower().startswith(("покуп", "куп", "вверх")) else "put"
+    o = CAP_OV.search(t)
+    if o:
+        word = (o.group(1) or "").lower()
+        out["overlap"] = next((v for k, v in ORD.items() if word.startswith(k)), 1)
+    elif REP_FIRST.search(t):
+        out["overlap"] = 0
+    tm = CAP_TIME.search(t)
+    if tm:
+        out["time"] = f"{int(tm.group(1)):02d}:{tm.group(2)}"
+    return out
 
 
 def parse_report(text: str):

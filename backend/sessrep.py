@@ -182,3 +182,136 @@ async def send_now(cid: int, u: dict = Depends(get_current_user)):
         raise HTTPException(400, "За последние 14 часов сессии с сделками не найдено")
     await send(uid, cid, parts)
     return {"sent": len(parts)}
+
+
+# ── Goodtrade plan session: trader's entries vs ours, sent once the trader ends the session ──────────────────────────
+REPORT_DELAY_S = 150
+DIR_RU = {"call": "вверх", "put": "вниз"}
+
+
+def _minute_of(t: dict, tz) -> str:
+    """Candle an entry belongs to: a boundary entry (sent just before the close) belongs to the next candle."""
+    if t.get("s_before_close") is not None and t.get("sent_at"):
+        ts = datetime.fromisoformat(t["sent_at"]).timestamp() + float(t["s_before_close"]) + 0.5
+    else:
+        ts = datetime.fromisoformat(t["opened_at"]).timestamp() + 1.5
+    return datetime.fromtimestamp(ts, tz).strftime("%H:%M")
+
+
+async def session_logs(uid: str, log_id: str) -> list:
+    """This session's journal entries: the current pair and the pairs it switched from (one trading session)."""
+    out, cur = [], await db.session_log.find_one({"id": log_id, "user_id": uid}, {"_id": 0})
+    while cur and len(out) < 6:
+        out.insert(0, cur)
+        prev = cur.get("prev_log_id")
+        cur = await db.session_log.find_one({"id": prev, "user_id": uid}, {"_id": 0}) if prev else None
+        if cur and cur.get("end_reason") != "новая пара":
+            break
+    return out
+
+
+async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> list:
+    tz = ZoneInfo(tz_name)
+    logs = await session_logs(uid, log_id)
+    if not logs:
+        return []
+    ids = [lg["id"] for lg in logs]
+    sigs = await db.signals.find({"user_id": uid, "session_id": {"$in": ids}}, {"_id": 0}).sort("received_at", 1).to_list(2000)
+    trades = await db.trades.find({"user_id": uid, "signal_id": {"$in": [x["id"] for x in sigs]}, "shadow": {"$ne": True},
+                                   "$or": [{"kind": "pocket"}, {"kind": "virtual", "strategy": "fixed"}]}, {"_id": 0}).to_list(2000)
+    by_sig = {x["id"]: x for x in sigs}
+    pocket = [t for t in trades if t["kind"] == "pocket" and t.get("po_trade_id")]
+    virt = [t for t in trades if t["kind"] == "virtual"]
+    ours_src = pocket or virt
+    trader = {}
+    for x in sigs:
+        te = x.get("trader_entry")
+        if not te:
+            continue
+        k = (te["asset"], te["minute"])
+        if k not in trader:
+            trader[k] = {**te, "sig": x, "first": x}
+        elif trader[k]["source"] == "скрин" and te["source"] == "текст":
+            trader[k] = {**te, "sig": x, "first": trader[k]["first"]}
+    ours = {}
+    for t in ours_src:
+        k = (t["asset"].replace("_otc", ""), _minute_of(t, tz))
+        ours.setdefault(k, []).append(t)
+    plan_rows = {x["text"][6:11]: x for x in sigs if x["text"].startswith("[план")}
+    lines, matched, divergences = [], 0, []
+    for n, (k, te) in enumerate(sorted(trader.items(), key=lambda kv: (kv[1]["day"], kv[1]["minute"])), 1):
+        mine = ours.get(k, [])
+        head = f"#{n} {te['minute']} {te['asset']}{' OTC' if te.get('otc') else ''} {DIR_RU[te['direction']]}" + (
+            f" · перекрытие {te['overlap']}" if te.get("overlap") else " · вход") + f" ({te['source']})"
+        if mine:
+            t = mine[0]
+            same = (t.get("signal_direction") or t["direction"]) == te["direction"]
+            matched += same
+            res = RES.get(t.get("result"), t.get("status") or "открыта")
+            step = f", шаг {t['mg_step']}" if t.get("mg_step") is not None else ""
+            ov = (by_sig.get(t["signal_id"], {}).get("parsed") or {}).get("overlap") or {}
+            sb = f", за {t['s_before_close']:.2f} с до закрытия" if t.get("s_before_close") is not None else ""
+            body = (f"  Мы: {'вошли' if same else 'вошли ПРОТИВ'} {DIR_RU.get(t['direction'], '?')} {t['amount']:g}{step}"
+                    f"{' · перекрытие ' + str(ov.get('depth')) if ov.get('depth') else ''}{sb} → {res}"
+                    + (f" {t['profit']:+.2f}" if t.get("profit") is not None else ""))
+            if len(mine) > 1:
+                body += f"\n  ⚠️ Дубль: {len(mine)} ставки на эту свечу"
+            if not same:
+                divergences.append(f"{te['minute']} {te['asset']}: трейдер {DIR_RU[te['direction']]}, мы {DIR_RU.get(t['direction'], '?')}")
+        else:
+            other = [(a, v[0]) for (a, m), v in ours.items() if m == te["minute"] and a != te["asset"]]
+            row = plan_rows.get(te["minute"])
+            if other:
+                why = (f"вошли в другой паре ({other[0][0]} {DIR_RU.get(other[0][1]['direction'], '?')}) — пара {te['asset']} стала известна "
+                       f"только из сообщения {datetime.fromisoformat(te['first']['received_at']).astimezone(tz):%H:%M:%S}")
+            else:
+                why = (row or {}).get("note") or te["first"].get("note") or "причина не записана"
+            body = f"  Мы: не вошли — {why[:200]}"
+        lines.append(head + "\n" + body)
+    extra = [(k, v) for k, v in ours.items() if k not in trader]
+    for k, v in sorted(extra, key=lambda kv: kv[0][1]):
+        t = v[0]
+        lines.append(f"• {k[1]} {k[0]} {DIR_RU.get(t['direction'], '?')} — лишний вход (у трейдера нет входа на эту свечу в этой паре) → "
+                     f"{RES.get(t.get('result'), t.get('status') or 'открыта')}")
+    for x in sigs:
+        d = x.get("divergence")
+        if d and d.get("minute"):
+            divergences.append(f"{d['minute']}: {d.get('source', 'сообщение')} трейдера {DIR_RU.get(d.get('trader'), '?')}, по плану {DIR_RU.get(d.get('bot'), '?')}")
+        elif d and d.get("caption"):
+            divergences.append(f"{x['received_at'][11:16]} UTC: подпись скрина {DIR_RU.get(d['caption'], '?')}, на картинке {DIR_RU.get(d['image'], '?')}")
+    reads = [t.get("result_read") for t in pocket if (t.get("result_read") or {}).get("match") is not None]
+    claim = next((lg.get("trader_claim") for lg in reversed(logs) if lg.get("trader_claim")), None)
+    w = sum(t.get("result") == "win" for t in pocket)
+    lo = sum(t.get("result") == "loss" for t in pocket)
+    total = len(trader)
+    a, b = datetime.fromisoformat(logs[0]["started_at"]).astimezone(tz), datetime.fromisoformat(logs[-1].get("ended_at") or iso()).astimezone(tz)
+    pairs = " → ".join(lg["asset"] for lg in logs)
+    summ = [f"🧾 Итог сессии {logs[-1].get('title') or ''} · {a:%d.%m %H:%M}–{b:%H:%M} · {pairs}",
+            f"Точность: повторили {matched} из {total} входов трейдера (та же пара, направление и свеча) — {round(matched / total * 100) if total else 0}%",
+            "Трейдер: " + (f"«{claim['won']} из {claim['total']}»" if claim else "итог не назван") + f", входов {total}",
+            f"Мы (PO): {w} W / {lo} L, прибыль {round(sum(t.get('profit') or 0 for t in pocket), 2):+.2f}; виртуально {round(sum(t.get('profit') or 0 for t in virt), 2):+.2f}",
+            f"Лишних входов: {len(extra)}, дублей: {sum(len(v) > 1 for v in ours.values())}"]
+    if reads:
+        summ.append(f"Решения по плану совпали с итогом сделки PO: {sum(r['match'] for r in reads)} из {len(reads)}")
+    if divergences:
+        summ.append("Расхождения:\n" + "\n".join(f"– {d}" for d in divergences[:20]))
+    head = f"📊 Сессия Goodtrade {a:%d.%m %H:%M}: входы трейдера и наши"
+    return _chunks(head, lines) + ["\n".join(summ)]
+
+
+async def plan_report_later(uid: str, log_id: str, delay: float = REPORT_DELAY_S) -> None:
+    """After the trader ends the session: wait for the last trades to settle, then send the report once."""
+    import asyncio
+    await asyncio.sleep(delay)
+    key = {"user_id": uid, "log_id": log_id, "kind": "plan"}
+    if await db.session_reports.find_one(key):
+        return
+    await db.session_reports.insert_one({**key, "sent_at": iso()})
+    try:
+        s = await get_settings(uid)
+        parts = await plan_report(uid, log_id, s.get("signal_tz") or "Europe/Moscow")
+        import engine
+        for part in parts:
+            await engine.send_tg(uid, part, translate=False)
+    except Exception as e:
+        log.warning("plan session report %s: %s", log_id, e)
