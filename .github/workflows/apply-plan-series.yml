@@ -1,0 +1,25 @@
+name: apply-plan-series
+on:
+  push:
+    branches: [feat/plan-series-rules]
+    paths: [.github/workflows/apply-plan-series.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/plan-series-rules
+      - name: Apply verified archive
+        run: |
+          curl -fsSL "https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/f1817bfe336b470e80a83a28b63ff81b_plan_series_rules.tgz" -o /tmp/u.tgz
+          echo "c31638ffb5d3bd3483af2b4c5788a5fd6071fcc53f48877b3fbebbf143d122e7  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-plan-series.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Goodtrade: plan series up to 3 overlaps, entry 0.6 s before close, branch by our PO entry, audit 21.12 fixes, session report"
+          git push origin HEAD:feat/plan-series-rules
