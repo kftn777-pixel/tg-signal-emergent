@@ -1,0 +1,25 @@
+name: apply-ocr-reconcile-2
+on:
+  push:
+    branches: [feat/goodtrade-ocr-reconcile]
+    paths: [.github/workflows/apply-ocr-reconcile-2.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/goodtrade-ocr-reconcile
+      - name: Apply verified archive
+        run: |
+          curl -fsSL "https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/82f7d58ed5a948b6a583640e14b42a0b_ocr_reconcile_v2.tgz" -o /tmp/u.tgz
+          echo "95ee0eb06229f8d427e7aa42cfc2f120559f3d9be1245110e35c37605ed0e6de  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-ocr-reconcile-2.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Goodtrade audit 21.12: pair/direction from caption or screenshot beat the overlap chain; a late screenshot entry is not moved to the next candle"
+          git push origin HEAD:feat/goodtrade-ocr-reconcile
