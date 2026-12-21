@@ -43,6 +43,13 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("mirror_virtual не подключён")
 
+try:
+    import ocr_reconcile
+    router.routes.extend(ocr_reconcile.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("ocr_reconcile не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)

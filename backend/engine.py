@@ -403,15 +403,25 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         if dup:
             await set_signal(sig["id"], status="ignored", parsed=parsed, note="Повтор сигнала за 60 сек")
             return {**sig, "status": "ignored"}
+    stated = stated_entry(sig, text) if parsed.get("is_overlap") else {}
+    prev = None
     if parsed.get("is_overlap"):
         since = iso(now() - timedelta(minutes=30))
+        # The pair the caption/screenshot names picks the chain: an older trade of another pair (previous session) is not its source
         prev = await db.signals.find_one(
             {"user_id": uid, "channel_id": chat_id, "parsed.is_signal": True, "received_at": {"$gte": since}, "id": {"$ne": sig["id"]},
-             "status": {"$in": ["waiting", "executing", "done"]}},
+             "status": {"$in": ["waiting", "executing", "done"]}, **({"parsed.asset": stated["asset"]} if stated.get("asset") else {})},
             {"_id": 0}, sort=[("received_at", -1)])
-        if not prev:
+        if not prev and stated.get("asset") and stated.get("direction"):
+            # «Третье перекрытие CAD/JPY OTC продажа M1» without a CADJPY trade of ours: an entry by the caption, no martingale step
+            parsed = {**parsed, "is_overlap": False, "is_signal": True, "asset": stated["asset"], "otc": stated["otc"], "direction": stated["direction"],
+                      "expiry_seconds": parsed.get("expiry_seconds") or sig.get("image_expiry_seconds") or s["default_expiry"],
+                      "entry_time": sig.get("image_entry_time") or parsed.get("entry_time"), "stated_from": stated["src"]}
+            await set_signal(sig["id"], stated_note=f"перекрытие без нашей сделки по {stated['asset']} за 30 мин — вход по {stated['src']} без шага перекрытия")
+        elif not prev:
             await set_signal(sig["id"], status="ignored", parsed=parsed, note="Перекрытие: нет исходного сигнала за 30 мин")
             return {**sig, "status": "ignored", "parsed": parsed}
+    if prev:
         mult = s["mg_multiplier"] if manual(s, ch) else parsed.get("multiplier") or s["mg_multiplier"]
         depth = ((prev["parsed"].get("overlap") or {}).get("depth") or 0) + 1
         if depth > s["max_overlaps"]:
@@ -421,6 +431,14 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         # A synthetic plan entry's gate/fire time belong to that candle only: inheriting them gated this overlap shut (Goodtrade 15:03, 2026-12-20)
         base = {k: v for k, v in prev["parsed"].items() if k not in PLAN_ONLY_KEYS}
         p = {**base, "entry_time": None, "overlap": {"prev_signal_id": prev["id"], "multiplier": mult, "depth": depth}}
+        if stated.get("direction") and stated["direction"] != (base.get("signal_direction") or base.get("direction")):
+            p.pop("signal_direction", None)
+        if stated.get("asset"):
+            p.update(asset=stated["asset"], otc=stated["otc"], po_asset=stated["asset"] + ("_otc" if stated["otc"] else ""))
+        if stated.get("direction"):
+            p["direction"] = stated["direction"]
+        if stated:
+            p["stated_from"] = stated["src"]
         if manual(s, ch):
             p["expiry_seconds"] = s["default_expiry"]
         elif parsed.get("expiry_seconds"):
@@ -451,6 +469,27 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     await set_signal(sig["id"], status=st, parsed=parsed)
     asyncio.create_task(execute(uid, sig["id"], parsed, ch))
     return {**sig, "status": st, "parsed": parsed}
+
+
+def stated_entry(sig: dict, text: str) -> dict:
+    """Pair/direction the message itself states: its text/caption first, then the trader's screenshot (OCR) — before any chain."""
+    shot = sig.get("image_status") == "read"
+    cap = str((sig.get("image_caption") if shot else text) or "")
+    out = {}
+    m = PAIR_RX.search(cap)
+    if m and known_asset(m.group(1) + m.group(2)):
+        out.update(asset=alias_asset(m.group(1) + m.group(2)), otc=bool(OTC_RX.search(cap)), src="подписи")
+    elif shot and (sig.get("image_pair") or {}).get("asset"):
+        out.update(asset=sig["image_pair"]["asset"], otc=bool(sig["image_pair"].get("otc")), src="скрину")
+    d = DIR_WORD.search(cap)
+    if d:
+        w = d.group(1).lower()
+        out["direction"] = "call" if w.startswith(("вверх", "выше", "call", "up", "buy", "покуп")) or w in ("🔼", "⬆", "📈") else "put"
+        out.setdefault("src", "подписи")
+    elif shot and sig.get("image_direction") in ("call", "put"):
+        out["direction"] = sig["image_direction"]
+        out.setdefault("src", "скрину")
+    return out
 
 
 def msk_now(s: dict) -> datetime:
@@ -556,6 +595,12 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
                 # Signal arrived BEFORE candle open → schedule at candle open
                 fire = time.time() - late - LEAD
                 result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=True, late=late, fire_at=fire)
+            elif sync and late > 5 and sig.get("image_status") == "read":
+                # The trader's screenshot shows an entry in THIS candle («вход 09:36» at 09:36:28): the next candle is another trade
+                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=False, late=late)
+                note = f"Скрин входа {minute} пришёл через {int(late)} с после открытия свечи — на следующую свечу не переносим, в эту не входим"
+                await set_signal(sig["id"], status="skipped", note=note)
+                result = {**result, "status": "skipped", "note": note}
             elif sync and late > 5:
                 # Signal arrived LATE in the candle → schedule entry at next candle open (= current candle close)
                 remaining = 60 - (late % 60)

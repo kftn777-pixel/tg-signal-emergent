@@ -114,7 +114,7 @@ WATCHED_SETTINGS = {"auto_trade", "mirror_virtual", "sequential", "vol_filter", 
 CHANNEL_LISTS = ("tg_channels", "yt_channels", "own_channels")
 WATCHED_CHANNEL_KEYS = {"reverse_signal", "real", "mult", "sequential", "exp_override", "exp_override_s", "entry_delay", "entry_delay_s",
                         "entry_delay_auto", "blocked_assets", "parse_mode", "priority", "preset_enabled", "mg_own",
-                        "mg_pct", "mg_mult", "snap_guard", "candle_sync", "bot_listen", "session_auto"}
+                        "mg_pct", "mg_mult", "snap_guard", "candle_sync", "bot_listen", "session_auto", "ocr_reconcile"}
 
 
 def _settings_diff(uid: str, old: dict, fields: dict) -> list:

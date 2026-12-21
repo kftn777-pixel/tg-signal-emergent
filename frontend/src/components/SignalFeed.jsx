@@ -9,6 +9,8 @@ import { Panel, DirBadge, btnPrimary, CandleMark } from "@/components/kit";
 import { SignalFix } from "@/components/ChannelAI";
 import { PlanOverrideButtons } from "@/components/SessionControls";
 
+const AUDIT_RU = { asset: "пара", direction: "направление", time: "время", expiry: "экспирация" };
+
 const STATUS = {
   parsing: ["Распознаю", "text-zinc-300"],
   waiting: ["Ждёт вход", "text-[#F5A623]"],
@@ -58,6 +60,11 @@ function SignalRow({ s }) {
       </details>}
       {s.audio_status === "error" && <p className="text-[11px] text-amber-500/80 mt-0.5">⚠ {s.audio_error}</p>}
       {s.image_note && <p className="text-[11px] text-amber-500/80 mt-0.5">⚠ {s.image_note}</p>}
+      {s.audit && <details data-testid={`signal-audit-${s.id}`} className="text-[11px] mt-1 text-zinc-400">
+        <summary className="cursor-pointer">Сверка источников{s.audit.key ? `: ${s.audit.key}` : ""}{s.audit.sources ? ` · ${s.audit.sources.join(", ")}` : ""}</summary>
+        {s.audit.fields && <p className="font-mono">{Object.entries(AUDIT_RU).filter(([k]) => s.audit.fields[k]).map(([k, ru]) => `${ru}: ${s.audit.fields[k]}`).join(" · ")}</p>}
+        {(s.audit.notes || []).map((n, i) => <p key={i} className="font-mono">• {n}</p>)}
+      </details>}
       {s.status === "executing" && p.candle_entry && !p.resolved && <PlanOverrideButtons s={s} />}
       <SignalFix s={s} />
     </div>
