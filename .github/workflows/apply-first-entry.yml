@@ -1,0 +1,26 @@
+name: apply-first-entry
+on:
+  push:
+    branches: [fix/goodtrade-first-entry]
+    paths: ['.github/workflows/apply-first-entry.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/goodtrade-first-entry
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/ea4631e9573940cbb6f37ee0edd830c8_first_entry.tgz
+          SHA: ecd0b9b3398e16035d87c24071be2f42cdb5d051da729b16128142295736d2d8
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-first-entry.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Goodtrade: plan of the first entry from the trader warning, late first entry repeated from PO history'
+          git push origin HEAD:fix/goodtrade-first-entry
