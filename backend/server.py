@@ -80,6 +80,7 @@ class SettingsIn(BaseModel):
     max_trades_per_day: Optional[int] = Field(None, ge=1)
     max_daily_loss: Optional[float] = Field(None, ge=0)
     max_overlaps: Optional[int] = Field(None, ge=0, le=10)
+    plan_series_max_overlaps: Optional[int] = Field(None, ge=0, le=10)
     notify_pocket: Optional[bool] = None
     notify_virtual: Optional[bool] = None
     auto_disable_wr: Optional[float] = Field(None, ge=0, le=100)

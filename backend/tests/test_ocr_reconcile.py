@@ -505,7 +505,8 @@ def test_goodtrade_session_2026_12_20_replay_with_ocr_has_no_regression(osim, mo
         return ids, docs, await gt.virtual_entries(sim_), gt.pocket_entries(sim_), [t.result() for t in results if t.done()]
 
     ids, docs, virt, pocket, res = asyncio.run(go())
-    expected = [("15:02", "put"), ("15:03", "put"), ("15:04", "call"), ("15:05", "put"), ("15:06", "put")]
+    # 15:05/15:06 were mid-candle screenshot entries before: a candle-synced session now enters only at the candle boundary
+    expected = [("15:02", "put"), ("15:03", "put"), ("15:04", "call")]
     assert pocket == expected and virt == expected, (pocket, virt)
     # every text message got an OCR copy; none of them added a bet (texts were all read by the feed)
     texts = [m for m in gt.SESSION_1220 if m[0] != "RESTART" and not m[3]]
@@ -604,11 +605,12 @@ async def old_trade(sm, asset, direction, minutes_ago, overlap_depth=None):
     return sid
 
 
+@pytest.mark.parametrize("sync", [False, True], ids=["immediate", "candle-sync"])
 @pytest.mark.parametrize("caption,extra", [
     ("Третье перекрытие CAD/JPY OTC продажа M1", {}),
     ("Третье перекрытие", {"image_pair": {"asset": "CADJPY", "otc": True}, "image_direction": "put"}),
 ], ids=["caption", "screenshot-ocr"])
-def test_overlap_takes_pair_and_direction_from_caption_not_previous_session_chain(osim, monkeypatch, caption, extra):
+def test_overlap_takes_pair_and_direction_from_caption_not_previous_session_chain(osim, monkeypatch, caption, extra, sync):
     """21.12: «Третье перекрытие CAD/JPY OTC продажа M1» was traded as CADCHF call — the chain of the previous session's pair."""
     async def ai(text, memory=None):
         return dict(OVERLAP_AI) if "перекрытие" in text else {"is_signal": False}
@@ -616,7 +618,7 @@ def test_overlap_takes_pair_and_direction_from_caption_not_previous_session_chai
     monkeypatch.setattr(engine, "parse_signal", ai)
 
     async def go():
-        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": True})
+        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": sync})
         await go_to(osim, "10:46:05")
         await old_trade(osim, "CADCHF", "call", 12)
         await post(osim, "CAD/JPY OTC")
@@ -627,9 +629,13 @@ def test_overlap_takes_pair_and_direction_from_caption_not_previous_session_chai
         return await doc(osim, r["id"])
 
     d = asyncio.run(go())
-    assert bets(osim) == [("10:47", "CADJPY_otc", "put")], d
-    assert d["parsed"]["po_asset"] == "CADJPY_otc" and d["parsed"]["direction"] == "put" and not d["parsed"].get("overlap")
-    assert "CADJPY" in d["stated_note"]
+    if not sync:
+        assert bets(osim) == [("10:47", "CADJPY_otc", "put")], d
+        assert d["parsed"]["po_asset"] == "CADJPY_otc" and d["parsed"]["direction"] == "put" and not d["parsed"].get("overlap")
+        assert "CADJPY" in d["stated_note"]
+    else:
+        # candle-synced session: the screenshot of a running entry is a confirmation (no mid-candle bet), still read as CADJPY put
+        assert bets(osim) == [] and d["trader_entry"]["asset"] == "CADJPY" and d["trader_entry"]["direction"] == "put", d
 
 
 def test_overlap_chain_of_the_same_pair_keeps_its_step_but_caption_direction_wins(osim, monkeypatch):
@@ -639,7 +645,8 @@ def test_overlap_chain_of_the_same_pair_keeps_its_step_but_caption_direction_win
     monkeypatch.setattr(engine, "parse_signal", ai)
 
     async def go():
-        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": True})
+        # chain logic of the immediate (not candle-synced) path; a candle-synced session never bets on a running entry's screenshot
+        await gt.seed(osim, parse_mode="auto", ch_over={"candle_sync": False})
         await go_to(osim, "10:46:05")
         await post(osim, "CAD/JPY OTC")
         await old_trade(osim, "CADCHF", "call", 1)
@@ -681,4 +688,4 @@ def test_screenshot_entry_at_0936_arriving_0936_28_is_not_moved_to_the_next_cand
 
     d = asyncio.run(go())
     assert [b for b in bets(osim) if b[0] == "09:37"] == [], (bets(osim), d)
-    assert bets(osim) == [] and d["status"] == "skipped" and "не переносим" in d["note"], d
+    assert bets(osim) == [] and d["status"] == "ignored" and "не переносим" in d["note"], d

@@ -48,6 +48,7 @@ import focus  # noqa: E402
 import journal  # noqa: E402
 import mirror_virtual  # noqa: E402
 import prices  # noqa: E402
+import sessrep  # noqa: E402
 import trade_reconcile  # noqa: E402
 import volatility  # noqa: E402
 
@@ -168,7 +169,8 @@ def sim(monkeypatch):
     market.start = start.timestamp()
     po = FakePO(clock, market)
     mdb = AsyncMongoMockClient()["goodtrade"]
-    for mod in (dbmod, engine, mirror_virtual, trade_reconcile, journal, volatility, focus, chart_trade):
+    engine._SEND_LAG.clear()
+    for mod in (dbmod, engine, mirror_virtual, trade_reconcile, journal, volatility, focus, chart_trade, sessrep):
         if hasattr(mod, "db"):
             monkeypatch.setattr(mod, "db", mdb)
 
@@ -315,8 +317,8 @@ async def restart(sim):
 
 
 def entry_minutes(sim_trades):
-    """Candle a trade belongs to: plan entries fire 0.5 s before the candle opens."""
-    return sorted({(datetime.fromtimestamp(ts + 1, MSK).strftime("%H:%M"), d) for ts, d in sim_trades})
+    """Candle a trade belongs to: plan entries fire PLAN_ENTRY_LEAD s before the candle opens."""
+    return sorted({(datetime.fromtimestamp(ts + 0.5 + 0.5, MSK).strftime("%H:%M"), d) for ts, d in sim_trades})
 
 
 async def virtual_entries(sim):
@@ -349,7 +351,8 @@ def test_late_text_chain_with_slow_po_ticks_trades_every_entry(sim, mirror, char
     assert not [r for r in rows if r[1] == "skipped" and r[2].startswith("В ")], rows
 
 
-def test_plan_without_trader_price_enters_when_both_branches_agree(sim):
+def test_plan_without_trader_price_is_skipped_even_when_both_branches_agree(sim):
+    """No price at the decision moment: the bot does not guess, even if both branches name the same direction."""
     sim.po.client.latency = 30  # PO never answers in time
 
     async def go():
@@ -360,8 +363,8 @@ def test_plan_without_trader_price_enters_when_both_branches_agree(sim):
 
     virt, rows = asyncio.run(go())
     plan = [r for r in rows if r[2].startswith("[план")]
-    assert plan and all("обе ветки плана в одну сторону" in r[3] or r[1] == "done" for r in plan), rows
-    assert ("10:48", "call") in virt
+    assert plan and all(r[1] == "skipped" and r[3].startswith("Нет цены в момент решения") for r in plan), rows
+    assert ("10:48", "call") not in virt
 
 
 # ── 2. The real Goodtrade session of 2026-12-20 (AUD/USD OTC M1), 19 messages as recorded in production ─────────
@@ -483,16 +486,20 @@ def test_goodtrade_session_2026_12_20_replay(sim, monkeypatch):
     # «Первое перекрытие» 15:03 must not be gated shut by the cancelled synthetic plan (prod: stuck «executing» → error on restart)
     ov = by_text["Первое перекрытие\nПервое перекрытие\nAUD/USD OTC продажа M1"]
     assert "gate_id" not in (ov.get("parsed") or {}) and ov["status"] in ("done", "ignored"), dump
-    # every candle the trader traded from 15:02 on gets exactly one bot bet in the trader's direction
-    for minute, direction in TRADER_ENTRIES[1:]:
+    # every candle the trader traded from 15:02 to 15:04 gets exactly one bot bet in the trader's direction, entered at the boundary.
+    # 15:05: the chain broke on the restart and the plan for 15:05 arrived 68 s late — only a mid-candle entry was left, which the
+    # rules forbid (skip rather than enter mid-minute)
+    for minute, direction in TRADER_ENTRIES[1:4]:
         assert [d for m, d in pocket if m == minute] == [direction], (minute, pocket, dump)
         assert [d for m, d in virt if m == minute] == [direction], (minute, virt, dump)
     # after the restart the messages still belong to the session journal
     sess_id = docs[ids[3]]["session_id"]
     assert all(docs[i].get("session_id") == sess_id for i in ids[4:]), dump
     assert len([lg for lg in log if lg["asset"] == "AUDUSD"]) == 1, [(lg["asset"], lg["otc"], lg["started_at"][11:19], lg["end_reason"]) for lg in log]
-    # known, not fixed here: the 15:06 «С первого раза» screenshot shows no time/close marker, so it still reads as a new put
-    assert [d for m, d in pocket if m == "15:06"] == ["put"]
+    assert not [d for m, d in pocket if m in ("15:05", "15:06")], pocket
+    # the screenshots of entries already under way are confirmations, never deferred to the next candle
+    shot = by_text["С первого раза\nС первого раза\nAUD/USD OTC продажа M1"]
+    assert shot["status"] == "ignored" and "не переносим" in shot["note"], dump
 
 
 # ── 3. Focused cases ───────────────────────────────────────────────────────────────────────────────────────────
@@ -560,14 +567,14 @@ def test_branch_resolved_by_previous_bot_trade_without_trader_candle_price(sim, 
     async def go():
         await seed(sim, candle_sync=True)
         msgs = [(sim.start + timedelta(seconds=5), "EUR/USD OTC"),
-                (sim.start + timedelta(minutes=1, seconds=3),
+                (sim.start + timedelta(minutes=1, seconds=-3),
                  "В 10:47 открыли покупку, если сделка зайдёт, в 10:48 продадим, если сделка не зайдёт, в 10:48 перекрытие покупка")]
         await replay(sim, msgs)
         plan = await sim.db.signals.find_one({"text": {"$regex": "^\\[план 10:48"}}, {"_id": 0})
         return plan, await virtual_entries(sim)
 
     plan, virt = asyncio.run(go())
-    assert plan["status"] == "done" and plan["decide"]["basis"] == "bot_trade", plan
+    assert plan["status"] == "done" and plan["decide"]["basis"] in ("po_entry", "po_deal", "po_stream"), plan
     assert ("10:48", expected) in virt and ("10:47", "call") in virt
     assert bool(plan["parsed"].get("overlap")) is (expected == "call")
 

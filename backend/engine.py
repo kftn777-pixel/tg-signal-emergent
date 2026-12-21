@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pymongo import ReturnDocument
 from prices import CRYPTO
-from db import db, get_settings, update_settings, now, iso, STRATEGIES
+from db import db, get_settings, update_settings, now, iso, STRATEGIES, DEFAULT_SETTINGS
 from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX, PAIR_RX, OTC_RX, DIR_WORD, ENTRY_RX, SKIP_RX, expiry_from_text
-from session_parser import parse_session, parse_report
+from session_parser import parse_session, parse_report, parse_shot_caption
 from hub import po_for, tg_for
 from auth import access_info
 import prices
@@ -58,6 +58,26 @@ def entry_is_pending(entry_time: str | None, tz: str) -> bool:
     local_now = datetime.now(ZoneInfo(tz))
     target = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
     return (target - local_now).total_seconds() > 0
+
+
+def candle_color(open_p: float, close_p: float) -> str:
+    return "green" if close_p > open_p else "red" if close_p < open_p else "doji"
+
+
+def entry_won(direction: str, color: str) -> bool:
+    """Result of an entry read from its candle colour: a BUY (call) wins on green, a SELL (put) wins on red; a doji is not a win."""
+    return (color == "green" and direction == "call") or (color == "red" and direction == "put")
+
+
+def series_cap(s: dict) -> int:
+    """Overlaps in a row allowed in a Goodtrade session/plan series (its own setting, independent of the general max_overlaps)."""
+    v = s.get("plan_series_max_overlaps")
+    return int(DEFAULT_SETTINGS["plan_series_max_overlaps"] if v is None else v)
+
+
+def series_end(p: dict, s: dict) -> bool:
+    """This trade is the last overlap a plan series allows: if it does not win, the series is over."""
+    return bool(p.get("session")) and int((p.get("overlap") or {}).get("depth") or 0) >= series_cap(s)
 
 
 def outcome(direction: str, open_p: float, close_p: float) -> str:
@@ -276,6 +296,13 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
         # Image failed but we have caption text — log error but proceed with text parsing
         await set_signal(sig["id"], image_note=sig.get("image_error", "Ошибка чтения изображения"))
     pair = sig.get("image_pair")
+    cap = parse_shot_caption(text) if chat_id is not None else {}
+    if cap.get("asset") and sig.get("image_status") == "read":
+        # The caption/text names the pair: it beats the image reading and the running chain (CAD/JPY caption in a CADCHF session)
+        pair = {"asset": alias_asset(cap["asset"]), "otc": bool(cap.get("otc")) or bool((pair or {}).get("otc"))}
+        if pair != sig.get("image_pair"):
+            sig["image_pair"] = pair
+            await set_signal(sig["id"], image_pair=pair, pair_note=f"пара из подписи: {pair['asset']}{' OTC' if pair['otc'] else ''}")
     if sig.get("image_status") == "read" and sig.get("image_direction") in ("call", "put") and closed_trade_shot(sig, s):
         rp = parse_report(text) if chat_id is not None else None
         prev = await attach_report(uid, sig, rp, s) if rp else None
@@ -304,14 +331,10 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     sp = None if card else (parse_session(text) if mode != "ai" or sig.get("origin") == "voice" else None)
     partial = None
     if sp and sp["type"] == "pair":
-        part = await _merge_partial(uid, sig, ch, text, {"asset": alias_asset(sp["asset"]), "otc": bool(sp["otc"])}, mark=False)
-        if part and part.get("parsed"):
-            parsed = part["parsed"]
-            partial = part
-            await ensure_pair(uid, sig, ch, parsed["asset"], parsed["otc"])
-            sp = None
-        else:
-            return await handle_session(uid, sig, sp, s, ch)
+        # A bare pair announcement («CAD/CHF OTC») is never a bet: it must not complete a stale buffered direction (Goodtrade 09:29, 2026-12-21)
+        _clear_partial(uid, sig, ch)
+        await _merge_partial(uid, sig, ch, text, {"asset": alias_asset(sp["asset"]), "otc": bool(sp["otc"])}, mark=False)
+        return await handle_session(uid, sig, sp, s, ch)
     elif sp:
         _clear_partial(uid, sig, ch)
     max_delay = MAX_DELAY_VOICE if sig.get("origin") == "voice" else (MAX_DELAY_IMAGE if sig.get("image_status") == "read" else MAX_DELAY)
@@ -331,6 +354,15 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "ignored", "note": note}
     if sp:
         return await handle_session(uid, sig, sp, s, ch)
+    import recon
+    shot_dir = cap.get("direction") or sig.get("image_direction")
+    if live and live.get("asset") and recon.candle_sync(ch) and sig.get("image_status") == "read" and shot_dir in ("call", "put") and sig["source"] == "telegram":
+        # Trader's deal screenshot inside a running candle-synced session: pair/direction from its caption, handled by the session
+        # (a past entry is a confirmation; the next candle is entered by the plan at the boundary)
+        if cap.get("direction") and sig.get("image_direction") in ("call", "put") and cap["direction"] != sig["image_direction"]:
+            await set_signal(sig["id"], divergence={"caption": cap["direction"], "image": sig["image_direction"]})
+        return await handle_session(uid, sig, {"type": "open", "direction": shot_dir, "overlap": bool(cap.get("overlap")), "depth": cap.get("overlap"),
+                                               "time": shot_minute(sig, cap), "shot": True}, s, ch)
     if not partial:
         partial = await _merge_partial(uid, sig, ch, text)
     if partial:
@@ -338,7 +370,6 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             parsed = partial["parsed"]
         else:
             return partial["result"]
-    import recon
     if recon.candle_sync(ch) and (sig["source"] == "telegram" or (sig["source"] == "youtube" and sig.get("origin") not in ("voice", "video"))):
         import ahead
         try:
@@ -391,6 +422,19 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             note = f"Опоздание {int(delay)} сек (> {max_delay}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed=parsed, note=note)
             return {**sig, "status": "skipped", "note": note}
+    if live and live.get("asset") and recon.candle_sync(ch) and sig["source"] == "telegram" and (parsed.get("is_overlap") or parsed.get("is_signal")):
+        # Inside a running candle-synced session every entry goes through the session (boundary entries only, never mid-candle)
+        d = cap.get("direction") or parsed.get("direction")
+        if d not in ("call", "put"):
+            note = "Сессия: перекрытие без направления в сообщении — направление не придумываем, следующую свечу решает план"
+            await set_signal(sig["id"], status="ignored", parsed={**parsed, "is_signal": False}, note=note)
+            return {**sig, "status": "ignored", "note": note}
+        named = alias_asset(cap["asset"]) if cap.get("asset") else alias_asset(parsed["asset"]) if parsed.get("asset") else None
+        if named and named != live["asset"] and known_asset(named):
+            # the pair the message names beats the running session pair
+            await ensure_pair(uid, sig, ch, named, bool(cap.get("otc") if cap.get("asset") else parsed.get("otc")))
+        return await handle_session(uid, sig, {"type": "open", "direction": d, "overlap": bool(parsed.get("is_overlap") or cap.get("overlap")),
+                                               "depth": cap.get("overlap"), "time": shot_minute(sig, cap) or parsed.get("entry_time"), "shot": True}, s, ch)
     if sig["source"] == "youtube" and parsed.get("is_signal") and not known_asset(parsed.get("asset")):
         note = f"Неизвестный актив «{parsed.get('asset')}» — не сигнал"
         await set_signal(sig["id"], status="ignored", parsed={**parsed, "is_signal": False}, note=note)
@@ -424,8 +468,9 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
     if prev:
         mult = s["mg_multiplier"] if manual(s, ch) else parsed.get("multiplier") or s["mg_multiplier"]
         depth = ((prev["parsed"].get("overlap") or {}).get("depth") or 0) + 1
-        if depth > s["max_overlaps"]:
-            note = f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено"
+        cap = series_cap(s) if prev["parsed"].get("session") else s["max_overlaps"]
+        if depth > cap:
+            note = f"Лимит перекрытий подряд ({cap}) — пропущено"
             await set_signal(sig["id"], status="skipped", parsed={**parsed, "depth": depth}, note=note)
             return {**sig, "status": "skipped", "note": note}
         # A synthetic plan entry's gate/fire time belong to that candle only: inheriting them gated this overlap shut (Goodtrade 15:03, 2026-12-20)
@@ -531,6 +576,37 @@ def closed_trade_shot(sig: dict, s: dict) -> bool:
     return int(sig.get("image_expiry_seconds") or 60) + 5 < late < 3600
 
 
+# deal open time on the screenshot: «Время открытия: 15:02:59.934» or «15:05:01 UTC+3» (not the «Время 00:01:00» duration)
+SHOT_TIME_RX = re.compile(r"открыти\w*:?\s*(\d{1,2}):(\d{2}):(\d{2})|\b(\d{1,2}):(\d{2}):(\d{2})(?:\.\d+)?\s*(?:UTC|МСК|MSK)", re.I)
+
+
+def shot_minute(sig: dict, cap: dict) -> str | None:
+    """Candle of the trader's deal on a screenshot: caption «вход HH:MM», the read entry time, or the deal time on the image."""
+    if cap.get("time"):
+        return cap["time"]
+    if sig.get("image_entry_time") and re.fullmatch(r"\d{1,2}:\d{2}", str(sig["image_entry_time"])):
+        h, m = map(int, str(sig["image_entry_time"]).split(":"))
+        return f"{h:02d}:{m:02d}"
+    m = SHOT_TIME_RX.search(str(sig.get("image_excerpt") or ""))
+    if not m:
+        return None
+    h, mi, sec = (int(x) for x in (m.groups()[:3] if m.group(1) else m.groups()[3:]))
+    t = datetime(2000, 1, 1, h, mi) + timedelta(minutes=1 if sec >= 58 else 0)
+    return t.strftime("%H:%M")
+
+
+async def close_series(uid: str, key: dict, ch, reason: str) -> None:
+    """The session's pair changed or it ended: armed plan entries of the old series are cancelled, its stake chain closes."""
+    for gid, k in list(_GATE_KEY.items()):
+        fut = _GATES.get(gid)
+        if k == key["channel_key"] and fut and not fut.done():
+            fut.set_result(None)
+            await set_signal(gid, status="skipped", note=f"Вход по плану отменён: {reason}")
+    cur = await db.channel_sessions.find_one(key, {"_id": 0, "step": 1, "last_signal_id": 1})
+    if cur and (cur.get("step") or cur.get("last_signal_id")):
+        await reset_series_stake(uid, ch)
+
+
 async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
     key = {"user_id": uid, "channel_key": str((ch or {}).get("merge_with") or sig["channel_id"])}
     note = None
@@ -541,21 +617,28 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
         same = old and log_id and old.get("asset") == sp["asset"] and bool(old.get("otc")) == bool(sp["otc"]) and \
             await db.session_log.find_one({"id": log_id, "ended_at": None}, {"_id": 1})
         if not same:
+            await close_series(uid, key, ch, f"смена пары на {sp['asset']}")
             if log_id:
                 await close_session_log(log_id, "новая пара")
+            prev_log = log_id
             log_id = str(uuid.uuid4())
             await db.session_log.insert_one({"id": log_id, "user_id": uid, "channel_key": key["channel_key"], "channel_id": sig["channel_id"],
                                              "title": sig["channel"], "asset": sp["asset"], "otc": sp["otc"], "started_at": iso(),
-                                             "ended_at": None, "end_reason": None})
+                                             "ended_at": None, "end_reason": None, **({"prev_log_id": prev_log} if prev_log else {})})
         await db.channel_sessions.update_one(key, {"$set": {**key, "asset": sp["asset"], "otc": sp["otc"], "step": 0, "log_id": log_id,
-                                                            "last_signal_id": None, "executed": {}, "gen": 0, "updated_at": iso()}}, upsert=True)
+                                                            "last_signal_id": None, "executed": {}, "series_reset": False, "trader_step": 0, "trader_steps": {},
+                                                            "updated_at": iso()}, "$inc": {"gen": 1}}, upsert=True)
         note = f"Сессия: пара {sp['asset']}{' OTC' if sp['otc'] else ''}"
     elif sp["type"] == "stop":
-        upd = {"$set": {"step": 0, "last_signal_id": None, "updated_at": iso()}, "$inc": {"gen": 1}}
+        upd = {"$set": {"step": 0, "last_signal_id": None, "series_reset": False, "updated_at": iso()}, "$inc": {"gen": 1}}
         if sp.get("end"):
             upd["$set"]["asset"] = None
+            await close_series(uid, key, ch, "трейдер завершил сессию")
             if log_id:
                 await close_session_log(log_id, "трейдер завершил сессию")
+                await db.session_log.update_one({"id": log_id}, {"$set": {"trader_claim": sp.get("claim")}})
+                import sessrep
+                asyncio.create_task(sessrep.plan_report_later(uid, log_id))
         await db.channel_sessions.update_one(key, upd)
         note = "Сессия завершена" if sp.get("end") else "Сессия: фиксация/стоп — серия сброшена"
     if log_id:
@@ -580,34 +663,44 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
     result = {**sig, "status": "ignored"}
     if sp["type"] == "open" and ch and sig["source"] == "youtube" and sig.get("origin") != "video" and not sig.get("caption"):
         return await yt_prepare(uid, sig, ch, sp.get("asset") or sess["asset"], sess["asset"] + ("_otc" if sess["otc"] else ""), sp["direction"], sp.get("expiry"), p_extra={"session": sp})
+    if sp["type"] == "open" and sig["source"] == "telegram" and sp.get("direction") in ("call", "put"):
+        # The trader's own entry as the message states it (the session report compares our entries with these)
+        prev = (sess.get("trader_steps") or {}).get(minute)
+        depth = sp.get("depth") if sp.get("depth") is not None else prev if prev is not None else (
+            (sess.get("trader_step") or 0) + 1 if sp.get("overlap") else 0)
+        await db.channel_sessions.update_one(key, {"$set": {"trader_step": int(depth or 0), f"trader_steps.{minute}": int(depth or 0)}})
+        await set_signal(sig["id"], trader_entry={"asset": sess["asset"], "otc": bool(sess.get("otc")), "direction": sp["direction"], "minute": minute,
+                                                  "day": msk_now(s).strftime("%Y%m%d"), "overlap": int(depth or 0), "source": "скрин" if sp.get("shot") else "текст"})
     if sp["type"] == "open":
-        if sig.get("origin") not in ("voice", "video") and (sess.get("executed") or {}).get(mkey) == sp["direction"]:
+        import recon
+        sync = recon.candle_sync(ch) and sig["source"] == "telegram" and sig.get("origin") not in ("voice", "video")
+        done_dir = (sess.get("executed") or {}).get(mkey)
+        if sig.get("origin") not in ("voice", "video") and done_dir == sp["direction"]:
             await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, note="Сессия: уже исполнено по плану")
+        elif sync and done_dir:
+            # This candle is already the bot's position (plan branch): the trader's message only confirms it — log the divergence
+            div = {"minute": minute, "trader": sp["direction"], "bot": done_dir, "source": "скрин" if sp.get("shot") else "текст"}
+            note = (f"Расхождение: {div['source']} трейдера {minute} — {'покупка' if sp['direction'] == 'call' else 'продажа'}, бот по плану вошёл "
+                    f"{'покупка' if done_dir == 'call' else 'продажа'}; приоритет у текста плана, вход не меняем")
+            await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, note=note, divergence=div)
         else:
-            import recon
             late = _late_s(s, sp.get("time"))
-            sync = recon.candle_sync(ch) and sig["source"] == "telegram" and sig.get("origin") not in ("voice", "video")
             has_plan = bool(sp.get("plan_win") or sp.get("plan_loss"))
             if has_plan and late > 5 and sig["source"] == "telegram" and sig.get("origin") not in ("voice", "video"):
                 # Late «если зайдёт/не зайдёт» message → skip this candle, the plan decides the next one at the close
                 result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=False, late=late)
             elif sync and -1800 < late < -1:
-                # Signal arrived BEFORE candle open → schedule at candle open
-                fire = time.time() - late - LEAD
-                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=True, late=late, fire_at=fire)
-            elif sync and late > 5 and sig.get("image_status") == "read":
-                # The trader's screenshot shows an entry in THIS candle («вход 09:36» at 09:36:28): the next candle is another trade
-                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=False, late=late)
-                note = f"Скрин входа {minute} пришёл через {int(late)} с после открытия свечи — на следующую свечу не переносим, в эту не входим"
-                await set_signal(sig["id"], status="skipped", note=note)
-                result = {**result, "status": "skipped", "note": note}
-            elif sync and late > 5:
-                # Signal arrived LATE in the candle → schedule entry at next candle open (= current candle close)
-                remaining = 60 - (late % 60)
-                if remaining < 2:
-                    remaining += 60  # less than 2s to close → aim for the NEXT candle
-                fire = time.time() + remaining - LEAD
-                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=True, late=late, fire_at=fire)
+                # Signal arrived BEFORE candle open → enter at that boundary, in the last part of the previous candle
+                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=True, late=late,
+                                             close_at=time.time() - late)
+            elif sync:
+                # The trader's entry on this candle is already under way: never entered mid-candle and never moved to the next
+                # boundary — the message is a confirmation, the next candle is entered by the plan branch
+                what = "Скрин входа" if sp.get("shot") else "Вход"
+                note = (f"{what} трейдера {minute} пришёл через {int(max(0, late))} с после начала свечи — в середине свечи не входим и на следующую "
+                        f"не переносим: это подтверждение, следующую свечу решает план")
+                result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=False, late=late,
+                                             note=note)
             else:
                 result = await session_trade(uid, sig, sess, key, sp["direction"], sp["overlap"], minute, s, ch, sp.get("expiry"), trade=True, late=late)
     else:
@@ -615,7 +708,7 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
     if sp.get("plan_win") or sp.get("plan_loss"):
         sess = await db.channel_sessions.find_one_and_update(key, {"$inc": {"gen": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         import recon
-        no_t = not ((sp.get("plan_win") or {}).get("time") or (sp.get("plan_loss") or {}).get("time"))
+        no_t = not plan_time(sp)
         if (recon.candle_sync(ch) or result.get("status") == "skipped" or result.get("plan_only")) and sess.get("last_direction") and (sess.get("last_minute") == minute or no_t):
             asyncio.create_task(run_plan_candle(uid, key, sess["gen"], sp, s, ch, sig))
         elif sess.get("last_open_price") and sess.get("last_minute") == minute:
@@ -629,53 +722,62 @@ async def ensure_pair(uid: str, sig: dict, ch, asset: str, otc: bool) -> None:
     cur = await db.channel_sessions.find_one(key, {"_id": 0, "asset": 1, "otc": 1, "log_id": 1})
     if cur and cur.get("asset") == asset and bool(cur.get("otc")) == bool(otc):
         return
+    if cur:
+        await close_series(uid, key, ch, f"смена пары на {asset}")
     if cur and cur.get("log_id"):
         await close_session_log(cur["log_id"], "новая пара")
     log_id = str(uuid.uuid4())
     await db.session_log.insert_one({"id": log_id, "user_id": uid, "channel_key": key["channel_key"], "channel_id": sig["channel_id"],
-                                     "title": sig["channel"], "asset": asset, "otc": otc, "started_at": iso(), "ended_at": None, "end_reason": None})
+                                     "title": sig["channel"], "asset": asset, "otc": otc, "started_at": iso(), "ended_at": None, "end_reason": None,
+                                     **({"prev_log_id": cur["log_id"]} if cur and cur.get("log_id") else {})})
     await db.channel_sessions.update_one(key, {"$set": {**key, "asset": asset, "otc": otc, "step": 0, "log_id": log_id, "last_signal_id": None,
-                                                        "executed": {}, "gen": 0, "updated_at": iso()}}, upsert=True)
+                                                        "executed": {}, "series_reset": False, "trader_step": 0, "trader_steps": {}, "updated_at": iso()},
+                                               "$inc": {"gen": 1}}, upsert=True)
 
 
 async def close_session_log(log_id: str, reason: str) -> None:
     await db.session_log.update_one({"id": log_id, "ended_at": None}, {"$set": {"ended_at": iso(), "end_reason": reason}})
 
 
-async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, expiry=None, trade=True, late=0, fire_at=None, entry_time=None,
-                        force_expiry=None, amount=None) -> dict:
+async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, expiry=None, trade=True, late=0, close_at=None, entry_time=None,
+                        force_expiry=None, amount=None, note=None) -> dict:
     expiry = force_expiry or (s["default_expiry"] if manual(s, ch) else expiry or 60)
     if not trade:
         day = msk_now(s).strftime("%Y%m%d")
         await db.channel_sessions.update_one(key, {"$set": {"step": sess.get("step", 0) + 1 if overlap else 0, "last_signal_id": None, "last_open_price": None,
                                                             "last_direction": direction, "last_minute": minute, "updated_at": iso(),
                                                             f"executed.{day}{minute.replace(':', '')}": direction}})
-        note = f"План трейдера: сообщение через {int(late)} с после открытия свечи — в эту свечу не входим, вход по плану на закрытии свечи"
+        note = note or f"План трейдера: сообщение через {int(late)} с после открытия свечи — в эту свечу не входим, вход по плану на закрытии свечи"
         await set_signal(sig["id"], status="ignored", parsed={"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": direction,
                                                               "po_asset": sess["asset"] + ("_otc" if sess["otc"] else ""), "expiry_seconds": expiry, "session": True}, note=note)
         return {**sig, "status": "ignored", "note": note, "plan_only": True}
     p = {"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": direction, "expiry_seconds": expiry,
          "entry_time": entry_time, "po_asset": sess["asset"] + ("_otc" if sess["otc"] else ""), "session": True,
-         **({"fire_at": fire_at, "candle_entry": True} if fire_at else {}), **({"manual_amount": float(amount)} if amount else {})}
+         **({"fire_at": close_at - entry_lead(), "close_at": close_at, "candle_entry": True} if close_at else {}), **({"manual_amount": float(amount)} if amount else {})}
     step = 0
+    day = msk_now(s).strftime("%Y%m%d")
+    if overlap and (sess.get("series_reset") or (sess.get("last_signal_id") and sess.get("step", 0) + 1 > series_cap(s))):
+        note = series_over_note(series_cap(s), bool(sess.get("series_reset")))
+        if not sess.get("series_reset"):
+            asyncio.create_task(reset_series_stake(uid, ch))
+        await db.channel_sessions.update_one(key, {"$set": {"step": 0, "last_signal_id": None, "last_open_price": None, "series_reset": True,
+                                                            "last_direction": direction, "last_minute": minute, "updated_at": iso(),
+                                                            f"executed.{day}{minute.replace(':', '')}": direction}})
+        await set_signal(sig["id"], status="skipped", parsed=p, note=note)
+        return {**sig, "status": "skipped", "note": note}
     if overlap and sess.get("last_signal_id"):
         step = sess.get("step", 0) + 1
-        if step > s["max_overlaps"]:
-            note = f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено"
-            await set_signal(sig["id"], status="skipped", parsed=p, note=note)
-            return {**sig, "status": "skipped", "note": note}
         p["overlap"] = {"prev_signal_id": sess["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}
-    day = msk_now(s).strftime("%Y%m%d")
     # Entry scheduled at a later candle open: that candle is the bot's position (plan dedupe + the next plan decide on it)
-    entry_minute = datetime.fromtimestamp(fire_at + LEAD + 0.5, ZoneInfo(s["signal_tz"])).strftime("%H:%M") if fire_at else minute
+    entry_minute = datetime.fromtimestamp(close_at + 0.5, ZoneInfo(s["signal_tz"])).strftime("%H:%M") if close_at else minute
     if entry_minute == minute:
         asyncio.create_task(remember_open_price(uid, key, sig["id"], p))
-    await db.channel_sessions.update_one(key, {"$set": {"step": step, "last_signal_id": sig["id"], "last_open_price": None,
+    await db.channel_sessions.update_one(key, {"$set": {"step": step, "last_signal_id": sig["id"], "last_open_price": None, "series_reset": False,
                                                         "last_direction": direction, "last_minute": entry_minute, "updated_at": iso(),
                                                         f"executed.{day}{minute.replace(':', '')}": direction,
                                                         f"executed.{day}{entry_minute.replace(':', '')}": direction}})
-    if fire_at and late > 5:
-        wait_s = max(0, fire_at - time.time())
+    if close_at and late > 5:
+        wait_s = max(0, p["fire_at"] - time.time())
         note = f"Вход через {int(wait_s)} с на закрытии свечи (сообщение через {int(late)} с после открытия)"
         await set_signal(sig["id"], status="executing", parsed=p, note=note)
     else:
@@ -690,7 +792,7 @@ async def remember_open_price(uid, key, sig_id, p) -> None:
 
 
 async def run_plan(uid, key, gen, sp, s, ch, origin) -> None:
-    plan_t = (sp.get("plan_win") or sp.get("plan_loss") or {}).get("time")
+    plan_t = plan_time(sp)
     local = msk_now(s)
     if not plan_t:
         # Timeless plan «на следующую свечу» → decide at the close of the trader's current candle
@@ -732,23 +834,70 @@ async def run_plan(uid, key, gen, sp, s, ch, origin) -> None:
 
 
 _GATES: dict = {}
-LEAD, DECIDE = 0.5, 1.0
+_GATE_KEY: dict = {}
+# Session/plan entries go in at the very end of the previous 1-min candle: the order leaves ENTRY_BEFORE_CLOSE_S before the close,
+# always inside ENTRY_WINDOW_S (s before the close) — outside it the candle is skipped rather than entered mid-minute. At DECIDE s
+# before the close the current entry's result is read (our PO entry price vs the fresh PO price) and the branch released at once.
+ENTRY_BEFORE_CLOSE_S = 0.6
+ENTRY_WINDOW_S = (0.5, 1.0)
+DECIDE = 0.9
+_SEND_LAG: list = []  # recent delays between the planned send moment and the actual send (s)
+
+
+def entry_lead() -> float:
+    """Seconds before the close to start sending: target + the measured internal send delay (capped so the send stays in the window)."""
+    lag = sorted(_SEND_LAG[-7:])
+    est = lag[len(lag) // 2] if lag else 0.0
+    return ENTRY_BEFORE_CLOSE_S + min(max(0.0, est), ENTRY_WINDOW_S[1] - ENTRY_BEFORE_CLOSE_S - 0.1)
+
+
+def in_entry_window(close_at: float, at: float) -> bool:
+    return ENTRY_WINDOW_S[0] - 1e-6 <= close_at - at <= ENTRY_WINDOW_S[1] + 1e-6
+
+
+def plan_time(sp: dict) -> str | None:
+    return (sp.get("plan_win") or {}).get("time") or (sp.get("plan_loss") or {}).get("time")
 # PO tick requests often take longer than the 1-s decision window: the trader-candle open is read early (generous timeout)
 # and the close price is polled from CLOSE_READ s before the decision, keeping the newest tick.
 OPEN_READ, CLOSE_READ = 6.0, 2.5
 LATE_ORIGIN = {"$or": [{"status": "skipped"}, {"status": "ignored", "note": {"$regex": "^План трейдера: сообщение через"}}]}
 
 
+SCALE_TOL = 0.0005
+
+
 async def bot_trade_for(uid: str, sig_id: str | None) -> dict | None:
-    """The bot's trade on a signal with a known entry price (virtual first: its open price is stored at entry)."""
+    """Our own entry on a signal and the price it went in at: the PO deal price, compared in the same quote scale as the fresh price.
+    If the PO deal price and the PO quote stream disagree at the entry moment, the stream entry price (taken at the same instant) is used."""
     if not sig_id:
         return None
+    po_t = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "pocket", "status": {"$nin": ["error", "skipped"]},
+                                     "po_trade_id": {"$ne": None}}, {"_id": 0})
+    if po_t:
+        deal, stream = po_t.get("po_open_price"), po_t.get("stream_open_price")
+        d = po_t.get("signal_direction") or po_t["direction"]
+        if deal and stream and abs(deal - stream) / stream > SCALE_TOL:
+            return {"open_price": stream, "direction": d, "basis": "po_stream", "scale": {"deal": deal, "stream": stream}}
+        if deal and not stream:
+            return {"open_price": deal, "direction": d, "basis": "po_deal"}
+        if stream:
+            return {"open_price": stream, "direction": d, "basis": "po_entry"}
     for kind in ("virtual", "pocket"):
         t = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": kind, "shadow": {"$ne": True}, "open_price": {"$ne": None}},
                                      {"_id": 0, "open_price": 1, "direction": 1, "signal_direction": 1})
         if t:
-            return t
+            return {**t, "basis": "bot_trade"}
     return None
+
+
+async def _prewarm(po, at: float) -> None:
+    """Touch the broker connection shortly before a boundary entry so the order goes out without a cold start."""
+    await asyncio.sleep(max(0.0, at - time.time()))
+    try:
+        if po.connected:
+            await asyncio.wait_for(po.balance(), 1.5)
+    except Exception:
+        pass
 
 
 async def _price_until(po, po_asset: str, until: float):
@@ -759,7 +908,7 @@ async def _price_until(po, po_asset: str, until: float):
         if p is None:
             break
         last = p
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(min(0.2, max(0.0, until - time.time() - 0.05)))
     return last
 
 
@@ -906,7 +1055,7 @@ async def fire_wait(p: dict) -> None:
 async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
     """Plan «если зайдёт — X, если нет — перекрытие Y»: decide by the trader's candle and enter in the last part of the closing second."""
     pw, pl = sp.get("plan_win"), sp.get("plan_loss")
-    plan_t = (pw or pl or {}).get("time")
+    plan_t = plan_time(sp)
     local = msk_now(s)
     if plan_t:
         hh, mm = map(int, plan_t.split(":"))
@@ -945,26 +1094,30 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
     t_ts, m_ts = target.timestamp(), int(m_start.timestamp())
     po_asset = sess["asset"] + ("_otc" if sess["otc"] else "")
     pw, pl = sp.get("plan_win"), sp.get("plan_loss")
-    dtxt = lambda x: "стоп" if not x or x.get("stop") else ("перекрытие " if x.get("overlap") else "") + ("вверх" if x["direction"] == "call" else "вниз")  # noqa: E731
+    dtxt = lambda x: "стоп" if x and x.get("stop") else "нет направления в тексте" if not x or x.get("direction") not in ("call", "put") else (  # noqa: E731
+        ("перекрытие " if x.get("overlap") else "") + ("вверх" if x["direction"] == "call" else "вниз"))
     sig = {"id": str(uuid.uuid4()), "user_id": uid, "text": f"[план {plan_t} · на закрытии свечи] зайдёт → {dtxt(pw)}, не зайдёт → {dtxt(pl)}",
            "channel": origin["channel"], "channel_id": origin["channel_id"], "source": origin["source"], "received_at": iso(), "status": "parsing",
            "parsed": None, "note": "Авто по плану канала (вход на закрытии свечи)", "session_id": sess.get("log_id")}
     await db.signals.insert_one(dict(sig))
     expiry = s["default_expiry"] if manual(s, ch) else 60
     base = (pw if pw and not pw.get("stop") else pl) or {}
-    p = {"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": base.get("direction", "call"), "expiry_seconds": expiry,
-         "entry_time": None, "po_asset": po_asset, "session": True, "candle_entry": True, "gate_id": sig["id"], "fire_at": t_ts - LEAD}
+    p = {"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": base.get("direction") or "call", "expiry_seconds": expiry,
+         "entry_time": None, "po_asset": po_asset, "session": True, "candle_entry": True, "gate_id": sig["id"], "fire_at": t_ts - entry_lead(),
+         "close_at": t_ts}
     fut = asyncio.get_running_loop().create_future()
     _GATES[sig["id"]] = fut
+    _GATE_KEY[sig["id"]] = key["channel_key"]
     await set_signal(sig["id"], status="executing", parsed=p)
     asyncio.create_task(execute(uid, sig["id"], p, ch))
     po = po_for(uid)
     opening = asyncio.create_task(_candle_now(po, po_asset, m_ts, timeout=OPEN_READ)) if po.connected else None
+    asyncio.create_task(_prewarm(po, t_ts - 2.5))
     br = None
     try:
-        await asyncio.sleep(max(0, t_ts - DECIDE - CLOSE_READ - time.time()))
-        # The decision must be ready by DECIDE - 0.4 s before the close so the trade fires instantly on the next candle
-        until = t_ts - DECIDE + 0.4
+        # The branch is decided DECIDE s before the close, the entry is sent ENTRY_BEFORE_CLOSE_S before it without waiting
+        until = t_ts - DECIDE
+        await asyncio.sleep(max(0, until - CLOSE_READ - time.time()))
         cur = await _price_until(po, po_asset, until)
         op = None
         if opening:
@@ -973,65 +1126,150 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             except Exception:
                 op = None
         trader_dir, basis = sess["last_direction"], "trader_candle"
-        ref = await bot_trade_for(uid, (await db.channel_sessions.find_one(key, {"_id": 0, "last_signal_id": 1}) or {}).get("last_signal_id"))
+        ref_sid = (await db.channel_sessions.find_one(key, {"_id": 0, "last_signal_id": 1}) or {}).get("last_signal_id")
+        ref = await bot_trade_for(uid, ref_sid)
+        scale = None
         if ref:
-            # «зайдёт / не зайдёт» = result of the bot's own previous trade at its candle close (its entry price vs the price now)
-            op, trader_dir, basis = ref["open_price"], ref.get("signal_direction") or ref["direction"], "bot_trade"
+            # «зайдёт / не зайдёт» = our own current entry: our PO entry price vs the fresh PO price now (never the trader candle / candle_check)
+            op, trader_dir, basis = ref["open_price"], ref.get("signal_direction") or ref["direction"], ref["basis"]
+            scale = ref.get("scale")
         if op is None:
             op = sess.get("last_open_price")
         if cur is None:
             try:
-                cur, _ = await asyncio.wait_for(prices.get_price(po, po_asset, sess["asset"]), 0.4)
+                cur, _ = await asyncio.wait_for(prices.get_price(po, po_asset, sess["asset"]), 0.3)
             except Exception:
                 cur = None
         if op is None or cur is None:
-            same = pw and pl and not pw.get("stop") and not pl.get("stop") and pw["direction"] == pl["direction"]
-            why = (f"открытие свечи трейдера {'есть' if op is not None else 'нет'}, текущая цена {'есть' if cur is not None else 'нет'}, "
+            why = (f"цена входа {'есть' if op is not None else 'нет'}, текущая цена {'есть' if cur is not None else 'нет'}, "
                    f"Pocket Option {'подключён' if po.connected else 'не подключён'}")
-            if not same:
-                log.warning("plan entry %s cancelled: %s", sig["id"], why)
-                await set_signal(sig["id"], status="skipped", decide={"open": op, "price": cur, "branch": None, "at": iso()},
-                                 note=f"Нет цены свечи трейдера — вход по плану отменён ({why}; ветки плана расходятся)")
-                return
-            # Both branches trade the same direction: enter by PO's live price without knowing the branch (no overlap step claimed)
-            won, plan = None, {"direction": pw["direction"]}
-            dec = {"open": op, "price": cur, "trader_dir": trader_dir, "branch": None, "at": iso(), "why": why}
-            await set_signal(sig["id"], note=f"Цены свечи трейдера нет ({why}) — обе ветки плана в одну сторону, вход без перекрытия")
-        else:
-            won = outcome(trader_dir, op, cur) == "win"
-            plan = pw if won else pl
-            dec = {"open": op, "price": cur, "trader_dir": trader_dir, "branch": "win" if won else "loss", "basis": basis, "at": iso()}
-        if not plan or plan.get("stop"):
-            if not won:
-                await db.channel_sessions.update_one(key, {"$set": {"step": 0}})
-            await set_signal(sig["id"], status="ignored", decide=dec, note=f"Свеча трейдера {'в плюс' if won else 'в минус'} — по плану вход не нужен")
-            await db.signals.update_one({"id": origin["id"], **LATE_ORIGIN}, {"$set": {"note": f"Эта свеча пропущена → в {plan_t} по плану вход не нужен (свеча трейдера {'в плюс' if won else 'в минус'})"}})
+            log.warning("plan entry %s skipped, no price at the decision: %s", sig["id"], why)
+            await set_signal(sig["id"], status="skipped", decide={"open": op, "price": cur, "branch": None, "at": iso(), "why": why},
+                             note=f"Нет цены в момент решения (за {DECIDE:g} с до закрытия свечи) — результат прошлого входа неизвестен, "
+                                  f"направление не угадываем, вход пропущен ({why})")
             return
+        color = candle_color(op, cur)
+        won = entry_won(trader_dir, color)
+        dec = {"open": op, "price": cur, "trader_dir": trader_dir, "color": color, "branch": "win" if won else "loss", "basis": basis, "at": iso(),
+               **({"scale_mismatch": scale} if scale else {})}
+        if color == "doji":
+            log.info("plan entry %s: doji (entry %s = price %s) — previous entry counted as not won", sig["id"], op, cur)
+            dec["doji"] = True
+        if ref:
+            asyncio.create_task(record_result_read(uid, ref_sid, {"price": cur, "open": op, "direction": trader_dir, "color": color, "won": won, "at": iso(),
+                                                                   "plan_signal_id": sig["id"]}))
+        res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'в минус'}"
         cur_s = await db.channel_sessions.find_one(key, {"_id": 0})
+        if fut.done():
+            return  # cancelled by close_series (pair change / session end), the reason is already on the row
+        if (cur_s or {}).get("gen") != gen:
+            await set_signal(sig["id"], status="skipped", decide=dec, note="Вход по плану отменён: серия закрыта (смена пары/конец сессии/стоп)")
+            return
+        cap, depth = series_cap(s), int(cur_s.get("step") or 0)
+        over = not won and depth >= cap and not cur_s.get("series_reset")
+        if won or over:
+            # Series over (win, or the last allowed overlap lost): reset before the branch is released, the entry at this boundary
+            # fires before the previous trade settles, and a new trade must already take the base stake
+            await reset_series_stake(uid, ch)
+        plan = pw if won else pl
+        branch_ru = "если зайдёт" if won else "если не зайдёт"
+        if plan and plan.get("stop"):
+            if not won:
+                await db.channel_sessions.update_one(key, {"$set": {"step": 0, "series_reset": False}})
+            await set_signal(sig["id"], status="ignored", decide=dec, note=f"{res_txt.capitalize()} — по плану («{branch_ru}» — стоп) вход не нужен")
+            await db.signals.update_one({"id": origin["id"], **LATE_ORIGIN}, {"$set": {"note": f"Эта свеча пропущена → в {plan_t} по плану вход не нужен ({res_txt})"}})
+            return
+        if not plan or plan.get("direction") not in ("call", "put"):
+            gap = (sp.get("branch_gap") or {}).get("win" if won else "loss")
+            if not won:
+                await db.channel_sessions.update_one(key, {"$set": {"step": 0, "series_reset": False}})
+            await set_signal(sig["id"], status="skipped", decide={**dec, "missing_branch": "win" if won else "loss"},
+                             note=f"{res_txt.capitalize()} — в тексте плана нет направления для ветки «{branch_ru}»"
+                                  f"{f' ({gap})' if gap else ''}: направление не придумываем, вход пропущен")
+            await db.signals.update_one({"id": origin["id"], **LATE_ORIGIN}, {"$set": {"note": f"Эта свеча пропущена → в {plan_t} вход пропущен: в плане нет направления «{branch_ru}» ({res_txt})"}})
+            return
         step = 0
         if plan.get("overlap"):
-            step = cur_s.get("step", 0) + 1
-            if step > s["max_overlaps"]:
-                await set_signal(sig["id"], status="skipped", decide=dec, note=f"Лимит перекрытий подряд ({s['max_overlaps']}) — пропущено")
+            if over or cur_s.get("series_reset") or depth + 1 > cap:
+                # Series over (the last allowed overlap did not win): no further overlap of it; the next new trade starts from the base stake
+                await db.channel_sessions.update_one(key, {"$set": {"step": 0, "last_signal_id": None, "last_open_price": None, "series_reset": True,
+                                                                    "last_direction": plan["direction"], "last_minute": plan_t, "updated_at": iso(),
+                                                                    f"executed.{day}{plan_t.replace(':', '')}": plan["direction"]}})
+                await set_signal(sig["id"], status="skipped", decide={**dec, "series_over": True},
+                                 note=f"{res_txt.capitalize()} — {series_over_note(cap, bool(cur_s.get('series_reset')) and not over)}")
                 return
-        br = {"direction": plan["direction"], **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
+            step = depth + 1 if cur_s.get("last_signal_id") else 0
+        br = {"direction": plan["direction"], "stream_open": cur, **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
                                                  if plan.get("overlap") and cur_s.get("last_signal_id") else {})}
         if not fut.done():
             fut.set_result(br)  # release the waiting trade FIRST — bookkeeping must not delay the entry
         await db.channel_sessions.update_one(key, {"$set": {"step": step, "last_signal_id": sig["id"], "last_open_price": None, "last_direction": plan["direction"],
-                                                            "last_minute": plan_t, "updated_at": iso(), f"executed.{day}{plan_t.replace(':', '')}": plan["direction"]}})
+                                                            "series_reset": False, "last_minute": plan_t, "updated_at": iso(),
+                                                            f"executed.{day}{plan_t.replace(':', '')}": plan["direction"]}})
         if origin.get("id"):
             await db.signals.update_one({"id": origin["id"], **LATE_ORIGIN}, {"$set": {"note": (
-                f"Эта свеча пропущена (сообщение поздно) → вход по плану в {plan_t}: {'продажа' if plan['direction'] == 'put' else 'покупка'}"
-                f" (свеча трейдера {'в плюс' if won else 'в минус' if won is False else 'неизвестна'})")}})
+                f"Эта свеча пропущена (сообщение поздно) → вход по плану в {plan_t}: {'продажа' if plan['direction'] == 'put' else 'покупка'} ({res_txt})")}})
         await db.signals.update_one({"id": sig["id"]}, {"$set": {"decide": dec, "parsed.direction": plan["direction"],
-                                                                 **({"parsed.overlap": br["overlap"]} if br.get("overlap") else {})}})
+                                                                 **({"parsed.overlap": br["overlap"]} if br.get("overlap") else {}),
+                                                                 "note": f"Авто по плану канала: {res_txt}, ветка «{branch_ru}» → "
+                                                                         f"{'перекрытие №' + str(step) + ' ' if br.get('overlap') else ''}{'вверх' if plan['direction'] == 'call' else 'вниз'}"}})
     finally:
         if not fut.done():
             fut.set_result(br)
         if opening and not opening.done():
             opening.cancel()
         asyncio.get_running_loop().call_later(180, _GATES.pop, sig["id"], None)
+        asyncio.get_running_loop().call_later(180, _GATE_KEY.pop, sig["id"], None)
+
+
+COLOR_RU = {"green": "зелёная", "red": "красная", "doji": "доджи (открытие = закрытие, не плюс)"}
+
+
+def series_over_note(cap: int, already: bool) -> str:
+    if already:
+        return "серия уже сброшена — перекрытия этой серии не повторяем, ждём новую сделку (базовая ставка)"
+    return f"{cap}-е перекрытие подряд не зашло: серия сброшена, следующая новая сделка — базовой ставкой без множителей"
+
+
+async def reset_series_stake(uid: str, ch) -> None:
+    """A plan series ended (a win, or its last allowed overlap did not win): the next new trade goes at the base stake (martingale step 0).
+    Broker-side steps are reset only on DEMO accounts; real-money stakes keep their own rules."""
+    await db.virtual_accounts.update_many({"user_id": uid, "mg_step": {"$ne": 0}}, {"$set": {"mg_step": 0}})
+    import poaccounts
+    cur = await get_settings(uid)
+    acc = poaccounts.route(cur, ch["id"]) if ch else None
+    demo = acc.get("account") == "demo" if acc else getattr(po_for(uid), "is_demo", None) is True
+    if not demo:
+        return
+    upd = {}
+    if acc:
+        await poaccounts.set_step(uid, acc["id"], 0)
+    elif cur.get("real_mg_step"):
+        upd["real_mg_step"] = 0
+    mg_key = f"{acc['id'] if acc else 'main'}:{ch['id']}" if ch else None
+    if mg_key and (cur.get("ch_mg_steps") or {}).get(mg_key):
+        upd["ch_mg_steps"] = {**cur["ch_mg_steps"], mg_key: 0}
+    if upd:
+        await update_settings(uid, upd)
+
+
+async def record_result_read(uid: str, sig_id: str, read: dict) -> None:
+    """Keep the price the plan decision read the previous entry's result with; once that entry settles, compare with its real result."""
+    q = {"user_id": uid, "signal_id": sig_id, "shadow": {"$ne": True}}
+    await db.trades.update_many(q, {"$set": {"result_price": read["price"], "result_read": read}})
+    for _ in range(40):
+        await asyncio.sleep(5)
+        rows = await db.trades.find(q, {"_id": 0, "id": 1, "status": 1, "result": 1, "close_price": 1}).to_list(20)
+        if rows and all(r.get("status") != "open" for r in rows):
+            break
+    for r in rows:
+        if r.get("result") not in ("win", "loss", "draw"):
+            continue
+        match = (r["result"] == "win") == read["won"]
+        if not match:
+            log.warning("plan result read %s: read %s at %s, settled %s (close %s)", sig_id, "win" if read["won"] else "not win", read["price"], r["result"], r.get("close_price"))
+        await db.trades.update_one({"id": r["id"]}, {"$set": {"result_read.settled": r["result"], "result_read.close_price": r.get("close_price"),
+                                                              "result_read.match": match}})
 
 
 _LAST_OPEN: dict = {}
@@ -1186,7 +1424,9 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         if stop:
             await set_signal(sig_id, status="skipped", vol_skip=True, note=stop)
             return
-    results = await asyncio.gather(run_virtual(ctx, p, s), run_real(ctx, p, s), return_exceptions=True)
+    if p.get("session"):
+        ctx["po_evt"] = asyncio.Event()  # the virtual entry mirrors the PO entry of a session (same moment, same price)
+    results = await asyncio.gather(run_virtual(ctx, p, s), _real_then_release(ctx, p, s), return_exceptions=True)
     if p.get("gate_id") and not p.get("resolved"):
         return
     await sync_virtual_to_broker(uid, sig_id, s)
@@ -1200,6 +1440,24 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         es = {**es, "auto_disable_wr": s["auto_disable_wr"], "auto_disable_min": s["auto_disable_min"]}
     if ch and es.get("auto_disable_wr"):
         await auto_disable(uid, ch, es)
+
+
+async def _stream_sample(uid: str, tid: str, p: dict) -> None:
+    """PO quote at the entry moment, in the scale the next plan decision reads (the deal feed can differ from the stream)."""
+    try:
+        price, _ = await asyncio.wait_for(prices.live_price(uid, p["po_asset"]), 3)
+    except Exception:
+        return
+    if price:
+        await db.trades.update_one({"id": tid, "stream_open_price": {"$exists": False}}, {"$set": {"stream_open_price": price}})
+
+
+async def _real_then_release(ctx: dict, p: dict, s: dict):
+    try:
+        return await run_real(ctx, p, s)
+    finally:
+        if ctx.get("po_evt"):
+            ctx["po_evt"].set()
 
 
 async def place_any(po, p: dict, amount: float, tid: str) -> str:
@@ -1365,17 +1623,27 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
 
 async def run_virtual(ctx: dict, p: dict, s: dict):
     uid = ctx["uid"]
-    ctx["vol"] = await _vol_until(ctx, p)
+    mirror = None
+    if ctx.get("po_evt"):
+        # Session entry: no waiting for volatility (it delayed the virtual entry 10–18 s behind PO); tagged when ready
+        vt = ctx["vol_task"]
+        ctx["vol"] = vt.result() if vt.done() and not vt.cancelled() and not vt.exception() else None
+    else:
+        ctx["vol"] = await _vol_until(ctx, p)
     if not await gate_branch(p):
         return None
     if p.get("overlap"):
         await wait_source_trades(uid, p, "virtual")
     await fire_wait(p)
-    reference_ts = time.time()
-    correction = await virtual_correction_s(uid, ctx.get("ch"))
+    if ctx.get("po_evt"):
+        mirror = await po_mirror_entry(ctx, p)
+        if mirror.get("skip"):
+            return mirror["skip"]
+    reference_ts = mirror["t_open"] if mirror else time.time()
+    correction = 0.0 if mirror else await virtual_correction_s(uid, ctx.get("ch"))
     applied = correction
     t_open = reference_ts
-    open_p = src = None
+    open_p, src = (mirror["open_p"], mirror["src"]) if mirror else (None, None)
     if correction > 0:
         await asyncio.sleep(correction)
         t_open = time.time()
@@ -1412,27 +1680,36 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
              "vol_blocked": volatility.blocked_by(th, ctx.get("vol")), "payout": payout, "payout_source": pay_src, "open_price": open_p, "close_price": None, "price_source": src, "balance_after": None,
              "virtual_reference_at": datetime.fromtimestamp(reference_ts, timezone.utc).isoformat(),
              "entry_correction_applied": applied, "open_price_source": src}
-        if applied < 0:
+        if applied < 0 or mirror:
             t["opened_at"] = datetime.fromtimestamp(t_open, timezone.utc).isoformat()
+        if mirror:
+            t["mirror_of"] = mirror.get("po_trade")
         await db.trades.insert_one(dict(t))
         trades.append(t)
+    if mirror and ctx.get("vol") is None and trades:
+        asyncio.create_task(_vol_tag_later(ctx, [t["id"] for t in trades]))
     shadow_task = asyncio.create_task(run_real_shadow(ctx, p, s, await demo_delay_average(uid)))
     if not trades:
         await shadow_task
         return "Виртуально: нет исходных ставок для перекрытия" if p.get("overlap") else None
-    await asyncio.sleep(max(0.0, t_open + p["expiry_seconds"] - time.time()) if applied else p["expiry_seconds"])
-    open_p, close_p, src = await (virtual_corrected_close(uid, p, t_open, open_p, src) if applied else virtual_close(uid, p, t_open, open_p, src))
+    await asyncio.sleep(max(0.0, t_open + p["expiry_seconds"] - time.time()) if applied or mirror else p["expiry_seconds"])
+    settled = await po_mirror_close(uid, mirror["po_trade"], p["expiry_seconds"]) if mirror and mirror.get("po_trade") else None
+    if settled:
+        # Mirror of the PO deal: its prices and the broker's result (the stream quotes can disagree with the deal feed)
+        open_p, close_p, src = settled["open"] if settled["open"] is not None else open_p, settled["close"], "pocket-deal"
+    else:
+        open_p, close_p, src = await (virtual_corrected_close(uid, p, t_open, open_p, src) if applied else virtual_close(uid, p, t_open, open_p, src))
     for t in trades:
-        if close_p is None:
+        if close_p is None and not settled:
             await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия: Pocket Option не подключён и свечей в истории нет"}})
             continue
-        res = outcome(t["direction"], open_p, close_p)
+        res = settled["result"] if settled and t["direction"] == settled["direction"] else outcome(t["direction"], open_p, close_p)
         profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
         upd = {"$inc": {"balance": profit}}
         if not t["overlap"]:
             acc = await db.virtual_accounts.find_one({"user_id": uid, "strategy": t["strategy"]}, {"_id": 0})
             upd["$set"] = {"mg_step": next_mg_step(acc["mg_step"], res, s["mg_max_steps"])}
-        elif res == "win":
+        elif res == "win" or series_end(p, s):
             upd["$set"] = {"mg_step": 0}
         acc = await db.virtual_accounts.find_one_and_update(
             {"user_id": uid, "strategy": t["strategy"]}, upd, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
@@ -1441,6 +1718,50 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
             "balance_after": round(acc["balance"], 2), "close_price_source": src, "closed_at": iso()}})
     await shadow_task
     return None
+
+
+async def po_mirror_entry(ctx: dict, p: dict) -> dict:
+    """Virtual side of a session entry: the same moment and price as the PO order; on its own only if PO did not place."""
+    t_fire = time.time()
+    live = asyncio.create_task(prices.live_price(ctx["uid"], p["po_asset"]))
+    try:
+        await asyncio.wait_for(ctx["po_evt"].wait(), 8)
+    except asyncio.TimeoutError:
+        pass
+    e = ctx.get("po_entry")
+    if e:
+        if e.get("price"):
+            live.cancel()
+            return {"t_open": e["sent"], "open_p": e["price"], "src": "pocket-deal", "po_trade": e["trade_id"]}
+        op, src = await live
+        return {"t_open": e["sent"], "open_p": op, "src": src, "po_trade": e["trade_id"]}
+    missed = await db.trades.find_one({"user_id": ctx["uid"], "signal_id": ctx["sig_id"], "kind": "pocket", "error": {"$regex": "не успели в окно"}}, {"_id": 1})
+    if missed or (p.get("close_at") and not in_entry_window(p["close_at"], t_fire)):
+        live.cancel()
+        return {"skip": f"Виртуально: не успели в окно {ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи — свеча пропущена"}
+    op, src = await live
+    return {"t_open": t_fire, "open_p": op, "src": src}
+
+
+async def po_mirror_close(uid: str, trade_id: str, expiry: int) -> dict | None:
+    """Settled PO deal the virtual entry mirrors: its open/close prices and the broker's result."""
+    for _ in range(int(expiry) + 120):
+        t = await db.trades.find_one({"id": trade_id}, {"_id": 0, "status": 1, "result": 1, "open_price": 1, "close_price": 1, "direction": 1})
+        if not t or t.get("status") in ("error", "skipped"):
+            return None
+        if t.get("status") == "closed" and t.get("result") in ("win", "loss", "draw"):
+            return {"open": t.get("open_price"), "close": t.get("close_price"), "result": t["result"], "direction": t["direction"]}
+        await asyncio.sleep(1)
+    return None
+
+
+async def _vol_tag_later(ctx: dict, ids: list) -> None:
+    try:
+        vol = await asyncio.wait_for(asyncio.shield(ctx["vol_task"]), 60)
+    except Exception:
+        return
+    for st_id in ids:
+        await db.trades.update_one({"id": st_id}, {"$set": {"vol": vol}})
 
 
 async def daily_guard(uid: str, s: dict, acc_id: str = None):
@@ -1602,6 +1923,16 @@ async def run_real(ctx: dict, p: dict, s: dict):
     balance = await po.balance()
     if not await gate_branch(p):
         return "Pocket Option: ветка плана не сработала"
+    if p.get("gate_id"):
+        # Plan entry: the branch decision may have just reset the series stake (settings were read when the entry was armed)
+        fresh = await get_settings(uid)
+        s = {**s, "real_mg_step": fresh.get("real_mg_step", 0), "ch_mg_steps": fresh.get("ch_mg_steps") or {}}
+        if acc:
+            acc = next((a for a in fresh.get("po_accounts", []) if a.get("id") == acc["id"]), acc)
+    depth = int((p.get("overlap") or {}).get("depth") or 0)
+    if depth and p.get("session") and getattr(po, "is_demo", None) is False and depth > s["max_overlaps"]:
+        # The plan-series overlap cap applies to DEMO/virtual only: a REAL account keeps the general «Перекрытий подряд» limit
+        return f"Pocket Option REAL: перекрытие №{depth} сверх лимита настроек ({s['max_overlaps']}) — на реальном счёте не ставится"
     ch = ctx.get("ch")
     if not mirror and ch and ch.get("snap_guard") and not bypass(s, "snapshot") and not p.get("gate_id"):
         g = await snap_check(uid, ch, p)
@@ -1653,11 +1984,31 @@ async def run_real(ctx: dict, p: dict, s: dict):
                 raise PlacementPaused("Восстановление или пауза автоторговли — заявка не отправлена")
             if await pending_channel(uid, ctx["channel_id"]):
                 raise PlacementPaused("Неподтверждённая заявка канала — новый вход приостановлен")
+            sent = time.time()
+            timing = {}
+            if p.get("close_at"):
+                _SEND_LAG.append(round(max(0.0, sent - p["fire_at"]), 3))
+                del _SEND_LAG[:-20]
+                timing = {"sent_at": datetime.fromtimestamp(sent, timezone.utc).isoformat(), "s_before_close": round(p["close_at"] - sent, 3)}
+                if not in_entry_window(p["close_at"], sent):
+                    await db.trades.update_one({"id": t["id"]}, {"$set": timing})
+                    raise PlacementPaused(f"не успели в окно {ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи "
+                                          f"(осталось {p['close_at'] - sent:.2f} с) — свеча пропущена, в середине минуты не входим")
             trade_id = await place_any(po, p, amount, t["id"])
             placed_at = iso()
+            deal = (getattr(po, "opened", None) or {}).pop(str(trade_id), None) or {}
+            deal_open = next((float(deal[k]) for k in ("openPrice", "open_price") if isinstance(deal, dict) and deal.get(k)), None)
+            if p.get("close_at"):
+                timing.update(ack_s=round(time.time() - sent, 3), **({"po_open_price": deal_open} if deal_open else {}),
+                              **({"stream_open_price": p["stream_open"]} if p.get("stream_open") else {}))
             # Record broker identity before releasing the recovery/placement lock, not after slow analytics.
             await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id, "broker_placed_at": placed_at, "opened_at": placed_at,
-                                                                        **({"candle_entry": True} if p.get("fire_at") else {})}})
+                                                                        **({"candle_entry": True} if p.get("fire_at") else {}), **timing}})
+            if ctx.get("po_evt"):
+                ctx["po_entry"] = {"sent": sent, "price": deal_open, "trade_id": t["id"]}
+                ctx["po_evt"].set()
+            if p.get("close_at") and not p.get("stream_open"):
+                asyncio.create_task(_stream_sample(uid, t["id"], p))
     except PlacementPaused as e:
         await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"status": "skipped", "error": str(e), "closed_at": iso()}})
         return f"Pocket Option: {e}"
@@ -1705,7 +2056,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
         steps[mg_key] = next_mg_step(step, res, int(ch.get("mg_steps") or 3))
         await update_settings(uid, {"ch_mg_steps": steps})
     elif s["strategy"].endswith("_martingale") or s["strategy"] == "martingale":
-        nxt = next_mg_step(step, res, s["mg_max_steps"]) if not p.get("overlap") else 0 if res == "win" else None
+        nxt = next_mg_step(step, res, s["mg_max_steps"]) if not p.get("overlap") else 0 if res == "win" or (series_end(p, s) and po.is_demo is True) else None
         if nxt is not None:
             await (poaccounts.set_step(uid, acc["id"], nxt) if acc else update_settings(uid, {"real_mg_step": nxt}))
     return None

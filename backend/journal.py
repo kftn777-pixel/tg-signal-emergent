@@ -22,7 +22,9 @@ def _cid(raw: str):
 async def _trades_by_signal(uid: str, ids: list) -> dict:
     out = {}
     async for t in db.trades.find({"user_id": uid, "signal_id": {"$in": ids}, "$or": [{"kind": "pocket"}, {"strategy": "fixed"}]},
-                                  {"_id": 0, "signal_id": 1, "kind": 1, "result": 1, "profit": 1, "status": 1, "amount": 1}):
+                                  {"_id": 0, "signal_id": 1, "kind": 1, "result": 1, "profit": 1, "status": 1, "amount": 1, "overlap": 1, "shadow": 1}):
+        if t.get("shadow"):
+            continue
         out.setdefault(t["signal_id"], {})[t["kind"]] = t
     return out
 
@@ -55,8 +57,11 @@ async def sessions(limit: int = Query(15, ge=1, le=100), channel_id: Optional[st
                         "note": sg.get("note"), "origin": sg.get("origin") or "text", "direction": p.get("direction"),
                         "overlap": (p.get("overlap") or {}).get("depth", 0), "result": v.get("result"), "profit": v.get("profit"),
                         "trade_status": v.get("status") or ("error" if sg["status"] == "error" else None),
-                        "pocket_result": po.get("result"), "pocket_profit": po.get("profit"), "trader_result": sg.get("trader_result")})
-        tds = [e for e in evs if e["kind"] == "trade" and e["trade_status"] != "error"]
+                        "pocket_result": po.get("result"), "pocket_profit": po.get("profit"), "trader_result": sg.get("trader_result"),
+                        "has_trade": bool(v or po) and (v or po).get("status") not in ("error", "skipped"),
+                        "trade_overlap": bool((po or v).get("overlap")) if (v or po) else False})
+        # Counted from the trades actually opened (message rows that only confirm/plan an entry are not trades)
+        tds = [e for e in evs if e["has_trade"]]
         last = evs[-1]["time"] if evs else lg["started_at"]
         ended, reason = lg.get("ended_at"), lg.get("end_reason")
         if not ended and datetime.fromisoformat(last) < now() - timedelta(minutes=IDLE_MIN):
@@ -64,7 +69,7 @@ async def sessions(limit: int = Query(15, ge=1, le=100), channel_id: Optional[st
         pv = round(sum(e["profit"] or 0 for e in tds), 2)
         out.append({**lg, "ended_at": ended, "end_reason": reason, "active": not ended, "events": evs,
                     "summary": {"trades": len(tds), "wins": sum(e["result"] == "win" for e in tds), "losses": sum(e["result"] == "loss" for e in tds),
-                                "overlaps": sum(1 for e in tds if e["overlap"]), "series": sum(1 for e in tds if not e["overlap"]),
+                                "overlaps": sum(1 for e in tds if e["overlap"] or e["trade_overlap"]), "series": sum(1 for e in tds if not (e["overlap"] or e["trade_overlap"])),
                                 "profit": pv, "pocket_profit": round(sum(e["pocket_profit"] or 0 for e in tds), 2),
                                 "result": "плюс" if pv > 0 else "минус" if pv < 0 else "ноль"}})
     return out

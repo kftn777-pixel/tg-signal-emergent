@@ -42,6 +42,7 @@ DEFAULT_SETTINGS = {
     "max_trades_per_day": 50,
     "max_daily_loss": 50.0,
     "max_overlaps": 2,
+    "plan_series_max_overlaps": 3,
     "notify_pocket": True,
     "notify_virtual": False,
     "auto_disable_wr": 0,

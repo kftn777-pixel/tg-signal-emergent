@@ -14,7 +14,7 @@ import { RecoveryButton } from "@/components/RecoveryButton";
 import TradeWindows, { cleanWindows } from "@/components/TradeWindows";
 import MirrorVirtual from "@/components/MirrorVirtual";
 
-const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_max_steps", "max_trades_per_day", "max_daily_loss", "default_expiry", "virtual_payout", "max_overlaps", "auto_disable_wr", "auto_disable_min", "report_hour", "manual_stop_losses", "max_loss_streak", "loss_block_hours", "advice_hour", "charts_every_h"];
+const NUM_FIELDS = ["fixed_amount", "percent", "mg_base", "mg_multiplier", "mg_max_steps", "max_trades_per_day", "max_daily_loss", "default_expiry", "virtual_payout", "max_overlaps", "plan_series_max_overlaps", "auto_disable_wr", "auto_disable_min", "report_hour", "manual_stop_losses", "max_loss_streak", "loss_block_hours", "advice_hour", "charts_every_h"];
 
 const expLabel = (s) => (Number(s) >= 60 ? `${Number(s) / 60} мин` : `${s} сек`);
 
@@ -219,6 +219,7 @@ export default function BotPanel({ status, settings, refresh }) {
           <Num k="max_daily_loss" label="Лимит убытка/день $" f={f} set={set} />
           <Num k="virtual_payout" label="Выплата демо %" f={f} set={set} />
           <Num k="max_overlaps" label="Перекрытий подряд" f={f} set={set} />
+          <Num k="plan_series_max_overlaps" label="Перекрытий в серии плана (Goodtrade)" f={f} set={set} />
           <Num k="max_loss_streak" label="Блок после N LOSS (0 — нет)" f={f} set={set} />
           <Num k="loss_block_hours" label="Время блокировки, ч" f={f} set={set} />
           <AutoDisable f={f} set={set} setF={setF} />
