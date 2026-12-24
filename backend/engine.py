@@ -1752,14 +1752,9 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
            "virtual_only": bool(sg.get("own_virtual_only")),
            "mult": float(ch.get("mult", 1.0)) if ch else 1.0,
            "vol_task": asyncio.create_task(volatility.indicators(po_for(uid), p["po_asset"], p["asset"]))}
-    z = None
-    if s.get("red_skip", True) and not bypass(s, "red_zone") and not p.get("po_only"):
-        z = await tag_vol(uid, sig_id, ctx, p, s)
-    else:
-        asyncio.create_task(tag_vol(uid, sig_id, ctx, p, s))
-    if z and z.get("danger"):
-        v = z["atr"] if z["ind"] == "atr" else z["bbw"]
-        await set_signal(sig_id, status="skipped", vol_skip=True, note=f"Пропущен: красная зона волатильности (σ {v:.3f})")
+    asyncio.create_task(tag_vol(uid, sig_id, ctx, p, s))
+    import vol_freeze  # «Заморозка по волатильности» (setting red_skip); never blocks Goodtrade session/plan/series entries
+    if await vol_freeze.gate(uid, sig_id, ctx, p, s, ch):
         return
     # Keep parsed input and the trader's session direction unchanged.
     if ch and ch.get("reverse_signal"):

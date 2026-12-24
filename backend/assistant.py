@@ -134,7 +134,7 @@ async def snapshot(uid: str) -> str:
     out = [f"Текущие настройки: стратегия {s['strategy']}, автоторговля {'вкл' if s['auto_trade'] else 'выкл'}, фикс ${s['fixed_amount']}, {s['percent']}% баланса, "
            f"мартин база {s['mg_base']} ×{s['mg_multiplier']} шагов {s['mg_max_steps']}, экспирация {s['default_expiry']}с, лимит сделок {s['max_trades_per_day']}, "
            f"лимит убытка ${s['max_daily_loss']}, блок после {s.get('max_loss_streak') or 0} LOSS на {s.get('loss_block_hours', 24)} ч, приоритет {s.get('priority')}, "
-           f"фильтр волатильности {'вкл' if s.get('vol_filter') else 'выкл'}, пропуск красной σ {'вкл' if s.get('red_skip') else 'выкл'}.",
+           f"фильтр волатильности {'вкл' if s.get('vol_filter') else 'выкл'}, заморозка по волатильности {'вкл' if s.get('red_skip') else 'выкл'}.",
            "ИСТОРИЯ ЗА 30 ДНЕЙ:", _fmt("Pocket Option реально", _agg(po))]
     by = defaultdict(list)
     for r in vt:

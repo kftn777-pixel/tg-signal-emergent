@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
     "notify_virtual": False,
     "auto_disable_wr": 0,
     "vol_filter": False,
-    "red_skip": True,
+    "red_skip": False,
     "vol_stop_otc": False,
     "vol_stop_otc_level": None,
     "vol_reverse": False,

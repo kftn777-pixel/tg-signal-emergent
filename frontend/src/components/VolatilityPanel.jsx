@@ -5,6 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, call, fmt } from "@/lib/api";
 import { Panel, btnGhost } from "@/components/kit";
 import { VolNum } from "@/components/MarketVol";
+import VolFreeze from "@/components/VolFreeze";
 
 const STRAT = { fixed: "Фикс.", percent: "% бал.", martingale: "Мартингейл", fixed_martingale: "Фикс. + Мартингейл", percent_martingale: "% бал. + Мартингейл" };
 const IND = { bbw: "ширина Боллинджера", atr: "ATR" };
@@ -52,15 +53,11 @@ export default function VolatilityPanel({ settings, refresh }) {
   const load = useCallback(async () => { try { setD((await api.get("/volatility?days=90")).data); } catch { /* ignore */ } }, []);
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
   const toggle = async (v) => { if (await call(() => api.put("/settings", { vol_filter: v }), v ? "Фильтр волатильности включён" : "Фильтр выключен")) refresh(); };
-  const toggleRed = async (v) => { if (await call(() => api.put("/settings", { red_skip: v }), v ? "Пропуск сигналов в красной зоне включён" : "Пропуск в красной зоне выключен")) refresh(); };
   const backfill = async () => { setBusy(true); const r = await call(() => api.post("/volatility/backfill")); setBusy(false); if (r) { load(); } };
   return (
     <Panel testId="volatility-panel" title="Фильтр волатильности" icon={Activity}>
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs">
-          <Switch data-testid="red-skip-switch" checked={settings?.red_skip !== false} onCheckedChange={toggleRed} className="data-[state=checked]:bg-[#FF3B30]" />
-          <span className="flex-1 min-w-[200px]">Пропускать сигнал полностью (и реальную, и виртуальную сделку), если в момент входа цифра пары красная</span>
-        </div>
+        <VolFreeze refresh={refresh} />
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs">
           <Switch data-testid="vol-filter-switch" checked={!!settings?.vol_filter} onCheckedChange={toggle} className="data-[state=checked]:bg-[#00E676]" />
           <span className="flex-1 min-w-[200px]">Не ставить реально, когда волатильность пары в зоне, где обычно начинаются серии проигрышей</span>
