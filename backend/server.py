@@ -933,24 +933,14 @@ def vol_bars(rows: list) -> dict:
     """One bar per signal (fixed strategy): volatility at entry relative to the instrument's own loss-history level."""
     import volatility
     from statistics import median
+    import vol_freeze
     rows = [r for r in rows if r.get("status") == "closed" and r.get("vol")]
-    by_asset: dict = {}
-    for r in rows:
-        by_asset.setdefault(r["asset"].replace("_otc", ""), []).append(r)
-    import prices
-    by_cat: dict = {}
-    for r in rows:
-        by_cat.setdefault(prices.category(r["asset"]), []).append(r)
-    cat_learned = {c: volatility.learn(rs) for c, rs in by_cat.items()}
-    learned = {}
-    for a, rs in by_asset.items():
-        th = volatility.learn(rs)
-        has = th.get("threshold") or th.get("loss_series_bbw")
-        learned[a] = (th, "asset") if has else (cat_learned[prices.category(a)], "market")
+    # OTC and non-OTC thresholds apart — the same 1.0 the volatility freeze uses
+    lim = vol_freeze.learn_limits(rows)
     med = median(r["vol"]["bbw"] for r in rows) if rows else None
     out, cnt = {}, {"pattern": 0, "exception": 0, "red": 0, "red_loss": 0, "green": 0, "green_loss": 0, "unknown": 0}
     for r in rows:
-        th, src = learned[r["asset"].replace("_otc", "")]
+        th, src = vol_freeze.limit_for(lim, r["asset"])
         z = volatility.zone(th, r["vol"])
         res = r.get("result")
         if z["basis"] in ("threshold", "loss_series") and z["limit"]:

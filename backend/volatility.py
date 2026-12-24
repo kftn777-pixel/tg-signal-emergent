@@ -546,3 +546,11 @@ def merge_stop_intervals(events: list, still_active: bool) -> list:
     if still_active and ivs:
         ivs[-1]["to"] = None
     return ivs
+
+
+try:
+    import vol_freeze
+    if hasattr(vol_freeze, "mount"):  # when vol_freeze is imported first it mounts itself once it is complete
+        vol_freeze.mount()
+except Exception:  # noqa: BLE001
+    log.exception("vol_freeze не подключён")
