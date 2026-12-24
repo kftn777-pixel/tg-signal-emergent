@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { api, call } from "@/lib/api";
 import { inputCls, btnGhost, btnPrimary } from "@/components/kit";
+import { UnderstandCard } from "@/components/Understanding";
 
 export const fmtParsed = (p) => {
   if (!p) return "—";
@@ -85,7 +86,8 @@ function Fixes({ cid, d, reload }) {
   );
 }
 
-export function SignalFix({ s, onSaved }) {
+// «ИИ понял неверно? Исправить» под каждым сигналом: карточка «Что я понял» с ✅/❌ и выбором вариантов по полям + исправление своими словами
+export function SignalFix({ s, onSaved, card, focused, onMarked }) {
   const [open, setOpen] = useState(false);
   const [txt, setTxt] = useState(s.fix || "");
   const [saved, setSaved] = useState(null);
@@ -98,6 +100,7 @@ export function SignalFix({ s, onSaved }) {
     if (r) { setSaved(r.recheck); setOpen(false); onSaved?.(); }
   };
   return (
+    <UnderstandCard s={s} preCard={card} focused={focused} onMarked={onMarked}>
     <div data-testid={`signal-fix-${s.id}`} className="mt-1 flex flex-col gap-1">
       {(s.fix || saved) && (
         <p className="text-[10px] font-mono text-sky-400" data-testid={`signal-fix-info-${s.id}`}>
@@ -107,7 +110,7 @@ export function SignalFix({ s, onSaved }) {
       {!open && (
         <button type="button" data-testid={`signal-fix-btn-${s.id}`} onClick={() => setOpen(true)}
           className="self-start text-[10px] font-mono text-zinc-500 hover:text-white border border-zinc-800 px-1.5 h-5 flex items-center gap-1">
-          ✎ ИИ понял неверно? Исправить
+          ✎ ИИ понял неверно? Исправить своими словами
         </button>
       )}
       {open && (
@@ -119,6 +122,7 @@ export function SignalFix({ s, onSaved }) {
         </div>
       )}
     </div>
+    </UnderstandCard>
   );
 }
 
