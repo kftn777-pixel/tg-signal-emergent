@@ -50,6 +50,14 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("ocr_reconcile не подключён")
 
+try:
+    import understanding
+    understanding.install()
+    router.routes.extend(understanding.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("understanding не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)
