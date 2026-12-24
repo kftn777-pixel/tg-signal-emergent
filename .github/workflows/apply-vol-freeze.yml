@@ -1,0 +1,26 @@
+name: apply-vol-freeze
+on:
+  push:
+    branches: [feat/vol-freeze]
+    paths: ['.github/workflows/apply-vol-freeze.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/vol-freeze
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/bd66a77abce14a82b50368f3ea8fdd86_vol_freeze.tgz
+          SHA: 3c3c8f8a86bf5028816cf66d84acbd98b70ff9e2d933d492065ee6dc614693b6
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-vol-freeze.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Volatility freeze: red_skip reworked with hysteresis, journal with hypothetical result'
+          git push origin HEAD:feat/vol-freeze
