@@ -159,11 +159,41 @@ async def expand(client, messages: list) -> list:
     return out
 
 
+SKIP_RAW = {"_", "id", "date", "peer_id", "out", "mentioned", "media_unread", "silent", "post", "from_scheduled", "legacy", "edit_hide",
+            "pinned", "noforwards", "views", "forwards", "edit_date", "message", "flags", "flags2"}
+
+
+def raw_fields(msg) -> dict:
+    """Every non-empty field of the raw Telegram message (names + short values): shows where the content of a post lives
+    when it has neither text nor a known attachment (Goodtrade card 11531, 24.12)."""
+    fn = getattr(msg, "to_dict", None)
+    if not callable(fn):
+        return {}
+    try:
+        d = fn()
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for k, v in d.items():
+        if k in SKIP_RAW or v in (None, False, [], "", {}, 0):
+            continue
+        if isinstance(v, dict):
+            out[k] = str(v.get("_") or "") + " " + ",".join(x for x, y in v.items() if x != "_" and y not in (None, False, [], "", {}))
+        elif isinstance(v, list):
+            out[k] = f"[{len(v)}] " + ",".join(str(x.get("_")) if isinstance(x, dict) else type(x).__name__ for x in v[:5])
+        else:
+            out[k] = str(v)[:120]
+        if len(out) >= 20:
+            break
+    return out
+
+
 def describe(msg) -> dict:
     """Diagnostics of one post: media class, album, edit, forward, what the rich reader finds (no download)."""
     info = rich(msg) if not plain(msg) else {"kind": media_class(msg), "text": "", "targets": [], "note": ""}
     fwd = getattr(msg, "fwd_from", None)
     ed = getattr(msg, "edit_date", None)
-    return {"media_class": media_class(msg), "grouped_id": getattr(msg, "grouped_id", None),
+    return {"media_class": media_class(msg), "msg_class": type(getattr(msg, "orig", msg)).__name__, "raw_fields": raw_fields(msg),
+            "grouped_id": getattr(msg, "grouped_id", None),
             "edit_date": ed.isoformat() if hasattr(ed, "isoformat") else None, "forwarded": fwd is not None,
             "rich_text": info["text"][:300], "rich_images": len(info["targets"]), "rich_note": info["note"]}
