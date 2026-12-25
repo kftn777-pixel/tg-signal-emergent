@@ -1,0 +1,26 @@
+name: apply-rich-card
+on:
+  push:
+    branches: [fix/rich-message-card]
+    paths: ['.github/workflows/apply-rich-card.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/rich-message-card
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/e9e67263a92a49d28bd0166d2872f973_rich_card.tgz
+          SHA: 10b3e42c61229d125b133f091ce8adc0bcd2ed6e3388593e6307dc0aea6826d8
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-rich-card.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Goodtrade card is a Telegram rich message: read its table blocks; plan reply pulls an unrecorded card first'
+          git push origin HEAD:fix/rich-message-card
