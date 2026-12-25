@@ -1,0 +1,26 @@
+name: apply-diag-raw
+on:
+  push:
+    branches: [fix/diagnose-raw-fields]
+    paths: ['.github/workflows/apply-diag-raw.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/diagnose-raw-fields
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/474db1a64dc54bfea170b3c651e077e1_diag_raw.tgz
+          SHA: eaefaf1d653ce838a40a1c8928ec25ffb7850fc42f69c17b9231b95134c97109
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-diag-raw.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Telegram diagnose: raw non-empty fields of a post without text and media'
+          git push origin HEAD:fix/diagnose-raw-fields
