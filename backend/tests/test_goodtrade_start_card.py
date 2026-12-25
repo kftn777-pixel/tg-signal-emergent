@@ -418,3 +418,14 @@ def test_match_ledger_of_1224_production_texts():
     m = trader_match.compute(sigs, [], MSK)
     assert [r["trader"] for r in m["rows"]] == ["draw", "win", "loss"]
     assert m["rows"][0]["legs"] == ["08:01 ?", "08:02 ↓·п1", "08:03 ↑·п2"]
+
+
+def test_describe_lists_raw_fields_of_an_empty_post():
+    class Raw(FakeMsg):
+        def to_dict(self):
+            return {"_": "Message", "id": self.id, "message": "", "entities": [{"_": "MessageEntityCustomEmoji", "offset": 0}],
+                    "restriction_reason": [{"_": "RestrictionReason", "platform": "all"}], "media": None, "ttl_period": 0,
+                    "reply_markup": {"_": "ReplyInlineMarkup", "rows": [1]}}
+    d = tg_rich.describe(Raw(11531))
+    assert d["msg_class"] == "Raw" and set(d["raw_fields"]) == {"entities", "restriction_reason", "reply_markup"}
+    assert d["raw_fields"]["entities"].startswith("[1] MessageEntityCustomEmoji")
