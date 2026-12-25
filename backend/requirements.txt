@@ -78,7 +78,9 @@ mypy==2.4.1
 mypy_extensions==1.2.0
 numpy==2.4.6
 oauthlib==4.0.1
+onnxruntime==1.32.0
 openai==1.99.9
+opencv-python-headless==5.1.0.95
 packaging==26.3
 pandas==3.1.1
 passlib==1.7.4
@@ -112,6 +114,7 @@ python-jose==3.5.0
 python-multipart==0.0.33
 pytokens==0.4.1
 PyYAML==6.0.3
+rapidocr==3.10.1
 referencing==0.37.0
 regex==2026.11.9
 requests==2.34.2

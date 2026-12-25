@@ -327,13 +327,27 @@ async def read_images(images: list, caption: str, focus: bool = False) -> dict:
     return await read_json(chat, UserMessage(text=f"Подпись Telegram этого изображения: {caption[:4000] or '(нет подписи)'}", file_contents=attachments), timeout=45)
 
 
+QUOTA_RX = re.compile(r"insufficient_quota|no credits remaining|credit_balance_exhausted|billing", re.I)
+VISION_DOWN: dict = {}  # last provider failure that needs the user (no credits): {"at": ts, "error": text}
+
+
+def quota_error(e: Exception) -> bool:
+    return bool(QUOTA_RX.search(str(e)))
+
+
 async def _read_with_retry(images: list, caption: str, retries: int = 1, focus: bool = False) -> dict:
     last_err = None
     for attempt in range(1 + retries):
         try:
-            return await read_images(images, caption, focus=focus)
+            out = await read_images(images, caption, focus=focus)
+            VISION_DOWN.clear()
+            return out
         except Exception as e:
             last_err = e
+            if quota_error(e):
+                # «You have no credits remaining»: retrying only adds seconds of latency to every screenshot (23–24.12: 12 s)
+                VISION_DOWN.update(at=asyncio.get_running_loop().time(), error=str(e)[:300])
+                raise
             if attempt < retries:
                 log.warning("Vision attempt %d failed (%s), retrying…", attempt + 1, type(e).__name__)
                 await asyncio.sleep(2)
@@ -351,19 +365,23 @@ def is_media(msg):
     return has_media(msg)
 
 
-async def deliver(manager, messages, chat_id):
+async def deliver(manager, messages, chat_id, edit: bool = False):
     """Process ANY Telegram media: images, stickers, video, voice, audio, GIF, video notes, documents."""
     from db import db, iso
     from engine import alias_asset, known_asset
     import focus
+    import tg_guard
     if await focus.blocks(manager.uid, chat_id):
         return
     messages = sorted(messages, key=lambda m: m.id)
     ids = [m.id for m in messages]
-    key = f"{manager.uid}:{chat_id}:{ids[0]}"
+    key = tg_guard.key_of(manager.uid, chat_id, messages, edit)
     claim = await db.tg_deliveries.update_one({"_id": key}, {"$setOnInsert": {"user_id": manager.uid, "at": iso()}}, upsert=True)
     if not claim.upserted_id:
         return
+    await tg_guard.received(manager, chat_id, messages, key, edit)
+    loop = asyncio.get_running_loop()
+    t_dl, t_ai, reader = 0.0, None, None
     reconcile_on = await _reconcile_on(manager, chat_id)
 
     caption_parts = []
@@ -378,6 +396,14 @@ async def deliver(manager, messages, chat_id):
                 caption_parts.append(page_text)
     caption = "\n".join(caption_parts).strip()
     extra = {"tg_message_ids": ids}
+    if edit:
+        ed = getattr(messages[0], "edit_date", None)
+        extra.update(edited=True, edit_date=ed.isoformat() if hasattr(ed, "isoformat") else None)
+    rich = [m for m in messages if getattr(m, "rich_kind", "")]
+    if rich:
+        extra["media_class"] = rich[0].rich_kind
+        if rich[0].rich_note:
+            extra["rich_note"] = rich[0].rich_note
     text = caption
 
     # ── Classify media ──
@@ -442,17 +468,20 @@ async def deliver(manager, messages, chat_id):
                 size = getattr(getattr(m, "file", None), "size", 0) or 0
                 if size > 50 * 1024 * 1024:
                     raise ValueError("Медиа больше 50 МБ")
-                target = _webpage_media(m) or m
+                target = getattr(m, "download_target", None) or _webpage_media(m) or m
+                t0 = loop.time()
                 data = await asyncio.wait_for(manager.client.download_media(target, file=bytes), 30)
+                t_dl += loop.time() - t0
                 if not data:
                     raise ValueError("Telegram не передал медиа")
                 img = await to_image_bytes(data, m)
                 image_bytes_list.append(img)
             ai_started = asyncio.get_running_loop().time()
-            out = await _read_with_retry(image_bytes_list, caption, retries=2)
+            out, reader = await read_visual(image_bytes_list, caption, extra)
+            t_ai = loop.time() - ai_started
             if out.get("ambiguous"):
                 extra["image_ambiguous"] = True
-            needs_focus = bool(caption or out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
+            needs_focus = reader == "vision" and bool(caption or out.get("ambiguous") or not (out.get("asset") and out.get("direction")))
             if needs_focus:
                 # Parallel focused re-reads: one image per vision call, results merged in message order.
                 extra["image_focus_retry"] = True
@@ -525,12 +554,19 @@ async def deliver(manager, messages, chat_id):
                 text = f"{asset[:3]}/{asset[3:]}{' OTC' if extra['image_pair']['otc'] else ''}"
             extra["image_context_only"] = not caption and not signal_text and not audios and not extra.get("image_direction")
             extra["image_ai_seconds"] = round(asyncio.get_running_loop().time() - ai_started, 1)
+            t_ai = extra["image_ai_seconds"]
+            if reader != "vision":
+                extra["image_reader"] = reader
         except Exception as e:
             err_msg = str(e) or type(e).__name__
             log.warning("Visual read failed for %s: %s — %s", chat_id, type(e).__name__, err_msg)
+            hint = " — картинка получена, распознавание недоступно: нужно пополнить кредиты OpenAI" if quota_error(e) else ""
             extra.update(image_status="error",
-                         image_error=f"Ошибка чтения медиа ({kinds_str}): {err_msg}")
+                         image_error=f"Ошибка чтения медиа ({kinds_str}): {err_msg[:300]}{hint}")
             extra["image_error_type"] = type(e).__name__
+            if quota_error(e):
+                extra["vision_quota"] = True
+                asyncio.create_task(tg_guard.quota_alert(manager.uid))
 
     # ── Read text documents and keep other files visible in the signal text ──
     if others:
@@ -551,12 +587,72 @@ async def deliver(manager, messages, chat_id):
             extra["file_text"] = "\n".join(text_files)[:4000]
             text = "\n".join(x for x in (text, extra["file_text"]) if x)
 
+    if not text and not visuals and not audios and not others:
+        # A post whose content Telegram does not give us (unknown media type / unpaid media / empty): recorded, never dropped
+        what = extra.get("media_class") or "без текста и вложения"
+        extra.update(image_status="error", image_error=f"Пост канала получен ({what}), но его содержимое бот прочитать не может"
+                     + (f": {extra['rich_note']}" if extra.get("rich_note") else ""))
     captured = messages[0].date.timestamp() if getattr(messages[0], "date", None) else None
+    lag = tg_guard.lag_note(captured, tg_guard.arrival(manager, chat_id, ids[0]), time_now(), round(t_dl, 1) or None, t_ai, reader)
+    if lag:
+        extra["lag"] = lag
+        extra["lag_note"] = lag["text"]
     await manager.on_message(text or "[Медиа]", chat_id, captured_at=captured, extra=extra)
+    await tg_guard.finished(key, status=extra.get("image_status") or "delivered", lag=lag or None)
     if reconcile_on:
         # Session channels: OCR copy of the message, reconciled with the feed in the background (never delays the feed path)
         import ocr_reconcile
         ocr_reconcile.after_feed(manager.uid, chat_id, messages, text, captured, extra)
+
+
+def time_now() -> float:
+    import time
+    return time.time()
+
+
+def _card_out(card: dict, text: str) -> dict:
+    return {"asset": card["asset"] + (" OTC" if card["otc"] else ""), "otc": card["otc"], "direction": card["direction"],
+            "entry_time": card["time"], "expiry_seconds": card.get("expiry") or 60, "signal_text": text, "visible_text": text, "ambiguous": False}
+
+
+async def read_visual(images: list, caption: str, extra: dict):
+    """(vision-like dict, reader). A caption-less image is first read by the local OCR: the fixed Goodtrade card «Торговый сигнал»
+    is understood from it in ~1–2 s without a paid call. Otherwise the vision model reads it; if the provider fails (no credits,
+    outage), the local OCR text is the fallback for the card and is kept as an excerpt for anything else."""
+    import gt_start
+    import local_ocr
+    local = asyncio.create_task(local_ocr.read_text(images[0])) if local_ocr.available() and images and not caption else None
+    if local:
+        try:
+            txt = await asyncio.wait_for(asyncio.shield(local), 12)
+        except Exception:  # noqa: BLE001
+            txt = ""
+        card = gt_start.parse(txt)
+        if card:
+            extra["goodtrade_card"] = True
+            return _card_out(card, txt), "локальный OCR"
+    try:
+        out = await _read_with_retry(images, caption, retries=2)
+    except Exception:
+        txt = ""
+        if not local and local_ocr.available() and images:
+            local = asyncio.create_task(local_ocr.read_text(images[0]))
+        if local:
+            try:
+                txt = await asyncio.wait_for(local, 15)
+            except Exception:  # noqa: BLE001
+                txt = ""
+        card = gt_start.parse("\n".join(x for x in (caption, txt) if x))
+        if card:
+            extra["goodtrade_card"] = True
+            extra["vision_fallback"] = "локальный OCR"
+            return _card_out(card, txt), "локальный OCR (ИИ недоступен)"
+        if txt:
+            extra["image_excerpt_local"] = txt[:1500]
+        raise
+    if local and not local.done():
+        local.cancel()
+    return out, "vision"
 
 
 async def _reconcile_on(manager, chat_id) -> bool:

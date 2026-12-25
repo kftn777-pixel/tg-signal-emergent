@@ -58,6 +58,13 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("understanding не подключён")
 
+try:
+    import trader_match
+    router.routes.extend(trader_match.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("trader_match не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)

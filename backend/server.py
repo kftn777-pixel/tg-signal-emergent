@@ -496,8 +496,13 @@ async def tg_diagnose(chat_id: int, u: dict = Depends(get_current_user)):
                 verdict, reason = "МЕДИА", "читается через зрение/транскрипцию при доставке"
             else:
                 verdict, reason = "НЕ СИГНАЛ", "нет пары и направления"
+            import tg_rich
+            info = tg_rich.describe(m)
+            if not kind and not text and info["media_class"]:
+                verdict, reason = "МЕДИА", f"{info['media_class']}: " + (info["rich_note"] or (
+                    f"читается как текст/картинка ({len(info['rich_text'])} симв., картинок {info['rich_images']})"))
             out.append({"date": m.date.isoformat(), "id": m.id, "kind": kind, "buttons": buttons,
-                        "text": str(text)[:500], "verdict": verdict, "reason": reason})
+                        "text": str(text)[:500], "verdict": verdict, "reason": reason, **info})
         return out
     try:
         msgs = await tg.guarded(fetch)
@@ -1191,6 +1196,8 @@ async def startup():
                                   asyncio.create_task(optimizer_autotune_loop()), asyncio.create_task(__import__("watch").watch_loop()), asyncio.create_task(ownsig.scan_loop()), asyncio.create_task(poaccounts.keep_loop()), asyncio.create_task(candlecheck.loop()), asyncio.create_task(sample_loop())]
         import tg_backup
         app.state.leader_tasks.append(asyncio.create_task(tg_backup.loop()))
+        import local_ocr
+        app.state.leader_tasks.append(asyncio.create_task(local_ocr.warm_up()))
 
     async def follow():
         for t in app.state.leader_tasks:

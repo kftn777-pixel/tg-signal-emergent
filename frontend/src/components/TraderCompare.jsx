@@ -6,12 +6,44 @@ import { Panel, DirBadge } from "@/components/kit";
 const RES = { win: "плюс", loss: "минус", draw: "ничья" };
 const stageTxt = (r) => (r.trader === "win" ? (r.stage === 0 ? "с 1-го раза" : r.stage ? `с ${r.stage}-го перекр.` : "плюс") : "минус");
 
+const ACC = [["real_virtual", "REAL вирт."], ["demo", "PO DEMO"], ["virtual", "Вирт."]];
+const pct = (a) => (a && a.pct != null ? `${fmt(a.pct, 0)}%` : "—");
+
+function SeriesMatch() {
+  const [m, setM] = useState(null);
+  useEffect(() => { api.get("/trader-match?sessions=10").then((r) => setM(r.data)).catch(() => setM(null)); }, []);
+  if (!m || !m.sessions?.length) return null;
+  return (
+    <div data-testid="trader-series-match" className="mb-3">
+      <div className="label-x">Goodtrade: выигранные серии трейдера (вход + перекрытия), которые выиграли и мы · цель {m.target_pct}%</div>
+      <div className="flex gap-3 text-xs font-mono my-1">
+        {ACC.map(([k, n]) => <span key={k} data-testid={`series-match-${k}`}>{n}: <b>{m.total[k].won_series_matched}/{m.total[k].won_series}</b> ({pct(m.total[k])})</span>)}
+      </div>
+      <div className="-mx-3 overflow-x-auto scroll-thin">
+        <table className="w-full text-left font-mono tabular-nums text-[11px]">
+          <tbody>
+            {m.sessions.map((x) => (
+              <tr key={x.started_at} className="border-b border-zinc-800">
+                <td className="px-3 py-1 text-zinc-400">{fmtTime(x.started_at)}</td>
+                <td className="px-3 py-1">{x.asset}</td>
+                <td className="px-3 py-1 text-right">трейдер {x.trader_won}/{x.series}{x.trader_claim ? ` («${x.trader_claim.won} из ${x.trader_claim.total}»)` : ""}</td>
+                {ACC.map(([k]) => <td key={k} className="px-3 py-1 text-right">{x.accounts[k].won_series_matched}/{x.accounts[k].won_series}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export default function TraderCompare() {
   const [d, setD] = useState({ channels: [], mismatches: [] });
   const load = useCallback(async () => { try { setD((await api.get("/compare?days=30")).data); } catch { /* ignore */ } }, []);
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
   return (
     <Panel testId="trader-compare" title="Сравнение с трейдером" icon={Scale}>
+      <SeriesMatch />
       <p className="text-[11px] text-zinc-400 mb-2">Бот сверяет свои сделки с отчётами трейдера («С первого раза», «С перекрытия», «Минус») за 30 дней. Расхождения — повод проверить задержку или цену входа.</p>
       <div className="-mx-3 overflow-x-auto scroll-thin">
         <table className="w-full text-left font-mono tabular-nums text-xs">

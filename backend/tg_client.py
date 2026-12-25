@@ -189,6 +189,7 @@ class TelegramManager:
         self.me = await c.get_me()
         await self._ev("info", f"Telegram подключён: {getattr(self.me, 'first_name', '')}")
         c.add_event_handler(self._handler, events.NewMessage())
+        c.add_event_handler(self._edited, events.MessageEdited())
         await self._replay_recent(c)
         self._watch = asyncio.create_task(self._watchdog(c))
 
@@ -198,9 +199,18 @@ class TelegramManager:
 
     async def _watchdog(self, c) -> None:
         """Every 30s: ping; if the socket silently dropped, reconnect and fetch missed messages."""
-        fails = 0
+        fails, ticks = 0, 0
         while self.client is c:
             await asyncio.sleep(30)
+            ticks += 1
+            if ticks % 2 == 0:
+                try:
+                    import tg_guard
+                    await tg_guard.catch_up(self)
+                except asyncio.CancelledError:
+                    return
+                except Exception as e:
+                    log.info("catch-up: %s", type(e).__name__)
             try:
                 if not c.is_connected():
                     await self._ev("warn", "Telegram: соединение потеряно — переподключаюсь")
@@ -250,19 +260,27 @@ class TelegramManager:
             await self.invalidate(e)
             raise RuntimeError(DEAD_MSG)
 
-    async def _deliver_messages(self, messages: list, chat_id) -> None:
+    async def _deliver_messages(self, messages: list, chat_id, edit: bool = False) -> None:
         from tg_media import deliver, has_media
+        import tg_guard
+        import tg_rich
         if not messages or not self.on_message:
             return
+        if all(getattr(m, "action", None) is not None for m in messages):
+            return  # service notices (pins, title changes) are not posts
+        tg_guard.mark_delivered(self, chat_id, messages)
+        if any(not tg_rich.plain(m) for m in messages):
+            try:
+                messages = await tg_rich.expand(self.client, messages)
+            except Exception as e:
+                log.warning("rich media read failed: %s", type(e).__name__)
         message = messages[0]
         message_text = getattr(message, "raw_text", None) or getattr(message, "message", None)
         if not message_text and not any(has_media(m) for m in messages):
             markup = bool(getattr(message, "reply_markup", None))
-            media = getattr(message, "media", None)
-            preview = bool(getattr(media, "webpage", None))
-            await self._ev("warn", "Пост канала без текста и медиа пропущен — проверьте, как канал присылает сигналы",
-                           f"id={message.id} buttons={markup} preview={preview}")
-            return
+            kind = getattr(message, "rich_kind", "") or tg_rich.media_class(message)
+            await self._ev("warn", "Пост канала без читаемого текста и медиа — записан в журнал с причиной (не пропущен)",
+                           f"id={message.id} media={kind or '-'} buttons={markup} {getattr(message, 'rich_note', '')}".strip())
         group = getattr(message, "grouped_id", None)
         album_key = (chat_id, group)
         if group and album_key in self._albums:
@@ -276,10 +294,11 @@ class TelegramManager:
                 if group:
                     await asyncio.sleep(0.8)
                     messages = self._albums.pop(album_key)
-                await deliver(self, messages, chat_id)
+                await deliver(self, messages, chat_id, edit=edit)
             except Exception as e:
                 log.warning("Telegram image/message delivery failed: %s", type(e).__name__)
                 await self._ev("error", "Не удалось обработать сообщение Telegram", type(e).__name__)
+                await tg_guard.failed(self, chat_id, messages, type(e).__name__)
 
     async def replay_recent(self) -> None:
         if self.client:
@@ -290,7 +309,9 @@ class TelegramManager:
             return
         for chat_id in list(self.channels):
             try:
+                import tg_guard
                 async for message in c.iter_messages(chat_id, limit=HISTORY_REPLAY_LIMIT):
+                    tg_guard.seen(self, chat_id, message.id)
                     if getattr(message, "raw_text", None) or getattr(message, "message", None) or getattr(message, "media", None):
                         await self._deliver_messages([message], chat_id)
             except asyncio.CancelledError:
@@ -302,7 +323,21 @@ class TelegramManager:
     async def _handler(self, event) -> None:
         if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels):
             return
+        import tg_guard
+        tg_guard.stamp(self, event.chat_id, event.message.id)
+        gap = tg_guard.seen(self, event.chat_id, event.message.id)
+        if gap:
+            asyncio.create_task(tg_guard.fill_gap(self, event.chat_id, gap))
         await self._deliver_messages([event.message], event.chat_id)
+
+    async def _edited(self, event) -> None:
+        if not any(str(event.chat_id) == str(channel_id) for channel_id in self.channels):
+            return
+        import tg_guard
+        try:
+            await tg_guard.on_edit(self, event.chat_id, event.message)
+        except Exception as e:
+            log.warning("edited message: %s", type(e).__name__)
 
     async def dialogs(self) -> list:
         out = []
