@@ -328,6 +328,10 @@ class TelegramManager:
         gap = tg_guard.seen(self, event.chat_id, event.message.id)
         if gap:
             asyncio.create_task(tg_guard.fill_gap(self, event.chat_id, gap))
+        try:
+            await tg_guard.ensure_reply(self, event.chat_id, event.message)
+        except Exception as e:
+            log.warning("reply source: %s", type(e).__name__)
         await self._deliver_messages([event.message], event.chat_id)
 
     async def _edited(self, event) -> None:

@@ -429,3 +429,68 @@ def test_describe_lists_raw_fields_of_an_empty_post():
     d = tg_rich.describe(Raw(11531))
     assert d["msg_class"] == "Raw" and set(d["raw_fields"]) == {"entities", "restriction_reason", "reply_markup"}
     assert d["raw_fields"]["entities"].startswith("[1] MessageEntityCustomEmoji")
+
+
+# ── 11531 is a Telegram «rich message» (raw field rich_message: RichMessage blocks, no text, no media; production diagnose 25.12) ──
+
+def plain_t(s):
+    return tl("TextPlain", text=s)
+
+
+def rich_card_1224():
+    row = lambda a, b: tl("PageTableRow", cells=[tl("PageTableCell", text=plain_t(a), header=True), tl("PageTableCell", text=tl("TextBold", text=plain_t(b)))])  # noqa: E731
+    quote = tl("PageBlockBlockquote", text=tl("TextConcat", texts=[plain_t("Перекрытие всегда открывается с открытием новой минутной свечи, только в случае "
+                                                                         "отрицательного результата первоначальной сделки, сумма первоначальной сделки умножается на "),
+                                                                 tl("TextBold", text=plain_t("2.5"))]), caption=tl("TextEmpty"))
+    table = tl("PageBlockTable", title=tl("TextBold", text=plain_t("Торговый сигнал")),
+               rows=[row("Валютная пара", "EUR/CHF OTC"), row("Время", "08:01 мск"), row("Направление", "продажа"), row("Экспирация", "1 минута"),
+                     row("Перекрытия", "до 3х")])
+    msg = FakeMsg(11531, date=datetime(2026, 12, 24, 5, 0, 22, tzinfo=timezone.utc))
+    msg.rich_message = tl("RichMessage", blocks=[table, quote], photos=[], documents=[])
+    return msg
+
+
+def test_rich_message_card_is_read_without_any_ai():
+    m = rich_card_1224()
+    assert tg_rich.media_class(m) == "RichMessage" and not tg_rich.plain(m)
+    info = tg_rich.rich(m)
+    assert info["kind"] == "RichMessage" and "Торговый сигнал" in info["text"] and "EUR/CHF OTC" in info["text"]
+    c = gt_start.parse(info["text"])
+    assert (c["asset"], c["otc"], c["direction"], c["time"], c["expiry"], c["overlaps"], c["multiplier"]) == ("EURCHF", True, "put", "08:01", 60, 3, 2.5)
+
+
+def test_plan_reply_pulls_the_unrecorded_card_first(mgr):
+    card = rich_card_1224()
+    plan = FakeMsg(11532, "Если сделка зайдёт, в 08:02 будем покупать, если сделка не зайдёт, в 08:02 перекрытие продажа",
+                   date=datetime(2026, 12, 24, 5, 1, 17, tzinfo=timezone.utc))
+    plan.reply_to = tl("MessageReplyHeader", reply_to_msg_id=11531)
+    mgr.m.client.fetch = {11531: card}
+    asyncio.run(mgr.m._handler(types.SimpleNamespace(chat_id=CH_ID, message=plan)))
+    assert [g[3]["tg_message_ids"] for g in mgr.got] == [[11531], [11532]]
+    card_text, _, card_ts, card_extra = mgr.got[0]
+    assert gt_start.parse(card_text)["time"] == "08:01" and card_extra["media_class"] == "RichMessage"
+    assert card_ts == datetime(2026, 12, 24, 5, 0, 22, tzinfo=timezone.utc).timestamp()
+    assert mgr.got[1][3]["reply_to_msg_id"] == 11531
+    assert any("на которое отвечает план id 11532" in e[1] for e in mgr.events)
+    asyncio.run(mgr.m._handler(types.SimpleNamespace(chat_id=CH_ID, message=plan)))
+    assert len(mgr.got) == 2  # already recorded: neither the card nor the plan is processed twice
+
+
+def test_1224_rich_card_and_reply_plan_replay(sim, monkeypatch):
+    no_history_ticks(sim, monkeypatch)
+    text = tg_rich.rich(rich_card_1224())["text"]
+    msgs = [SESSION_1224[0], SESSION_1224[1], ('08:00:24', text, {"media_class": "RichMessage", "tg_message_ids": [11531]}),
+            ('08:01:20', SESSION_1224[3][1], {"reply_to_msg_id": 11531}), SESSION_1224[4]]
+    r = run_session(sim, monkeypatch, msgs, MOVES_1224, "2026-12-24", "08:04")
+    card = r.by(text)
+    assert "Стартовая карточка «Торговый сигнал»: EURCHF OTC продажа в 08:01" in card["note"] and card["start_card"]["expiry"] == 60, r.dump
+    first = sim.po.placed[0]
+    assert first["direction"] == "put" and 0.5 <= datetime(2026, 12, 24, 8, 1, tzinfo=MSK).timestamp() - first["at"] <= 1.0
+    v = virt(r)
+    assert v and v[0]["direction"] == "put"
+    plan02 = next(d for d in r.docs.values() if d["text"].startswith("[план 08:02"))
+    entry = next(d for d in r.docs.values() if d["text"].startswith("[вход по предупреждению трейдера · 08:01]"))
+    # «зайдёт / не зайдёт» = the result of THIS entry (sell 08:01, candle up → lost → overlap sell 08:02)
+    assert plan02["decide"]["basis"] in ("po_entry", "po_deal", "po_stream") and plan02["decide"]["branch"] == "loss"
+    assert entries(sim)[:2] == [("08:01", "put"), ("08:02", "put")]
+    assert r.by(SESSION_1224[3][1])["reply_to_msg_id"] == 11531 and entry["role"] == "first_entry"

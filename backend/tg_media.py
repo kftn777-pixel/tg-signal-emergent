@@ -399,6 +399,9 @@ async def deliver(manager, messages, chat_id, edit: bool = False):
     if edit:
         ed = getattr(messages[0], "edit_date", None)
         extra.update(edited=True, edit_date=ed.isoformat() if hasattr(ed, "isoformat") else None)
+    rid = getattr(getattr(getattr(messages[0], "orig", messages[0]), "reply_to", None), "reply_to_msg_id", None)
+    if rid:
+        extra["reply_to_msg_id"] = rid
     rich = [m for m in messages if getattr(m, "rich_kind", "")]
     if rich:
         extra["media_class"] = rich[0].rich_kind

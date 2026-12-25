@@ -207,3 +207,30 @@ async def quota_alert(uid: str) -> None:
                                   "остальные картинки записываются как «получена, распознавание недоступно».", translate=False)
     except Exception as e:  # noqa: BLE001
         log.warning("quota alert: %s", type(e).__name__)
+
+
+def reply_id(msg):
+    return getattr(getattr(msg, "reply_to", None), "reply_to_msg_id", None)
+
+
+async def ensure_reply(manager, chat_id, msg) -> bool:
+    """A plan posted as a reply («Если сделка зайдёт…» → the card «Торговый сигнал»): if the post it answers has no readable
+    record yet, it is fetched and processed FIRST, so the plan branch is decided on that entry."""
+    from db import db
+    rid = reply_id(msg)
+    if not rid or rid >= msg.id or known(manager, chat_id, rid) or not manager.client:
+        return False
+    doc = await db.signals.find_one({"user_id": manager.uid, "channel_id": chat_id, "tg_message_ids": rid}, {"_id": 0, "status": 1, "text": 1})
+    if doc and doc.get("status") != "error" and doc.get("text") not in ("[Медиа]", ""):
+        return False
+    try:
+        got = await manager.client.get_messages(chat_id, ids=[rid])
+    except Exception as e:  # noqa: BLE001
+        log.warning("reply fetch %s/%s: %s", chat_id, rid, type(e).__name__)
+        return False
+    m = (got or [None])[0]
+    if m is None:
+        return False
+    await manager._ev("warn", f"Сообщение id {rid}, на которое отвечает план id {msg.id}, не было записано — подтягиваю", f"канал={chat_id}")
+    await manager._deliver_messages([m], chat_id)
+    return True

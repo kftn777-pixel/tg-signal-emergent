@@ -7,10 +7,12 @@ import logging
 log = logging.getLogger("tg_rich")
 
 TEXT_FIELDS = ("caption", "title", "description", "text", "message", "public_data", "chat_data")
-MAX_DEPTH = 5
+MAX_DEPTH = 14  # rich message → table → row → cell → bold → plain text
 
 
 def media_class(msg) -> str:
+    if getattr(msg, "rich_message", None) is not None and getattr(msg, "media", None) is None:
+        return "RichMessage"
     media = getattr(msg, "media", None)
     if media is not None:
         return type(media).__name__
@@ -62,6 +64,14 @@ def rich(msg) -> dict:
     media = getattr(msg, "media", None)
     kind = media_class(msg)
     texts, targets, note = [], [], ""
+    rm = getattr(msg, "rich_message", None)
+    if rm is not None:
+        # Telegram «rich message» (layer 2xx): text lives in page blocks — table «Торговый сигнал», quote, photos
+        _walk(rm, texts, targets)
+        if media is not None:
+            _walk(media, texts, targets)
+        return {"kind": "RichMessage", "text": "\n".join(dict.fromkeys(texts)), "targets": targets,
+                "note": "" if texts or targets else "rich-сообщение без текста"}
     if media is None:
         return {"kind": kind or "empty", "text": "", "targets": [], "note": "сообщение без текста и без вложения"}
     if kind == "MessageMediaUnsupported":
