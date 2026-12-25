@@ -295,6 +295,11 @@ async def process_signal(uid: str, text: str, chat_id=None, captured_at=None, ex
             return {**sig, "status": "error", "note": sig.get("image_error", "")}
         # Image failed but we have caption text — log error but proceed with text parsing
         await set_signal(sig["id"], image_note=sig.get("image_error", "Ошибка чтения изображения"))
+    import gt_start
+    start_card = gt_start.parse(text, sig) if chat_id is not None and sig["source"] == "telegram" else None
+    if start_card:
+        # Goodtrade «Торговый сигнал» card: the session's first entry announced ~1 min ahead (pair, minute, direction)
+        return await gt_start.handle(uid, sig, start_card, s, ch)
     pair = sig.get("image_pair")
     cap = parse_shot_caption(text) if chat_id is not None else {}
     if cap.get("asset") and sig.get("image_status") == "read":
@@ -1096,7 +1101,9 @@ async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, 
     expiry = force_expiry or (s["default_expiry"] if manual(s, ch) else expiry or 60)
     if not trade:
         day = msk_now(s).strftime("%Y%m%d")
-        await db.channel_sessions.update_one(key, {"$set": {"step": sess.get("step", 0) + 1 if overlap else 0, "last_signal_id": None, "last_open_price": None,
+        # the trader's entry we did not take: its open = the price we read at that boundary (keeps the next branch decidable)
+        bpx = (sess.get("bpx") or {}).get(day + minute.replace(":", ""))
+        await db.channel_sessions.update_one(key, {"$set": {"step": sess.get("step", 0) + 1 if overlap else 0, "last_signal_id": None, "last_open_price": bpx,
                                                             "last_direction": direction, "last_minute": minute, "updated_at": iso(),
                                                             f"executed.{day}{minute.replace(':', '')}": direction}})
         role = "confirm" if note else "plan"
@@ -1494,6 +1501,9 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
                 cur, _ = await asyncio.wait_for(prices.get_price(po, po_asset, sess["asset"]), 0.3)
             except Exception:
                 cur = None
+        if cur is not None:
+            # the price at this boundary = the open of the trader's next entry: if we skip it, the next decision still has its entry price
+            asyncio.create_task(db.channel_sessions.update_one(key, {"$set": {f"bpx.{day}{plan_t.replace(':', '')}": cur}}))
         if op is None or cur is None:
             why = (f"цена входа {'есть' if op is not None else 'нет'}, текущая цена {'есть' if cur is not None else 'нет'}, "
                    f"Pocket Option {'подключён' if po.connected else 'не подключён'}")

@@ -56,6 +56,7 @@ function SignalRow({ s }) {
       <p data-no-i18n className="text-[11px] text-zinc-400 mt-1 whitespace-pre-line line-clamp-2">{s.text}</p>
       {s.channel_reversed && <p className="text-xs text-amber-400">Против сигнала · направление входа {s.entry_direction === "call" ? "↑ Вверх" : "↓ Вниз"}</p>}
       {s.note && <p className="text-[11px] text-zinc-500 mt-0.5 font-mono">{s.note}</p>}
+      {s.lag_note && <p data-testid={`signal-lag-${s.id}`} className="text-[10px] text-zinc-600 mt-0.5 font-mono">{s.lag_note}</p>}
       {s.image_status && <details data-testid={`signal-image-${s.id}`} className="text-[11px] mt-1 text-zinc-400">
         <summary data-testid={`signal-image-toggle-${s.id}`} className="cursor-pointer">
           {s.image_status === "read"
