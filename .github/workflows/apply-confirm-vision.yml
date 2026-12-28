@@ -1,0 +1,26 @@
+name: apply-confirm-vision
+on:
+  push:
+    branches: [fix/goodtrade-confirm-vision]
+    paths: ['.github/workflows/apply-confirm-vision.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/goodtrade-confirm-vision
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/4a2155dfc389402d92e992c412734009_confirm_vision.tgz
+          SHA: ca4e234ecf3c5ff78e88d25a7f22ae7434beb17be047d4ed7a0ee8313f7868ac
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-confirm-vision.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Goodtrade: already-executed note only for a real trade; screenshot reads capped at 6 s'
+          git push origin HEAD:fix/goodtrade-confirm-vision
