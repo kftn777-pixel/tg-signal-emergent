@@ -109,8 +109,11 @@ async def _po_check(uid: str, s: dict) -> dict:
         ok = bal is not None and bal >= 0
     except Exception as e:
         ok, bal = False, str(e)
+    if ok and not po.responsive():
+        # the balance is cached locally: it keeps answering on a dead socket, so it alone is not a health check
+        ok, bal = False, po.stall_note() or "котировки и ставки зависают"
     return {"key": "pocket", "ok": ok, "title": "Pocket Option", "detail": f"{po.account} · баланс {bal}" if ok else f"соединение не отвечает: {bal}",
-            "hint": None if ok else "Нажмите «Исправить» — бот переподключится.", "fix": None if ok else "po_reconnect"}
+            "hint": None if ok else "Нажмите «Исправить» — бот переподключится. Если не поможет — обновите SSID.", "fix": None if ok else "po_reconnect"}
 
 
 async def diagnose(uid: str) -> dict:

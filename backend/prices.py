@@ -61,7 +61,7 @@ async def market_price(asset: str):
 
 async def get_price(po, po_asset: str, plain_asset: str):
     """Returns (price, source)."""
-    if po.connected:
+    if po.connected and getattr(po, "responsive", lambda: True)():
         try:
             p = await po.last_price(po_asset)
             if p:

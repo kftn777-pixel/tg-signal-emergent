@@ -44,6 +44,7 @@ def fix_ssid(raw: str) -> str:
 
 _FAIL: dict = {}
 FAIL_BACKOFF = 15 * 60
+STALL_SILENCE_S = 90
 
 
 class PocketManager:
@@ -55,6 +56,7 @@ class PocketManager:
         self.connecting = False
         self.uid = None
         self.identity = None
+        self.stalled = None
         self._connect_lock = asyncio.Lock()
 
     async def _ev(self, level: str, msg: str, detail: str = "") -> None:
@@ -64,6 +66,24 @@ class PocketManager:
     @property
     def connected(self) -> bool:
         return self.client is not None
+
+    def responsive(self) -> bool:
+        """Connected and actually answering. A half-dead socket keeps `connected` and the cached balance while every order and quote
+        request hangs (seen 26–28.12: each bet «trade_with_id … after 60s», no ticks), so the self-heal never reconnected it."""
+        return self.client is not None and self.stall_note() is None
+
+    def stall_note(self) -> str | None:
+        if self.client is None:
+            return None
+        if self.stalled:
+            return f"ставка не подтверждена брокером: {self.stalled[1]}"
+        try:
+            silent = self.client.seconds_since_last_frame()
+        except Exception:
+            return None
+        if isinstance(silent, (int, float)) and silent > STALL_SILENCE_S:
+            return f"от брокера нет данных {int(silent)} с"
+        return None
 
     async def connect(self, ssid: str, account: str) -> None:
         async with self._connect_lock:
@@ -99,7 +119,7 @@ class PocketManager:
             bal = await asyncio.wait_for(c.balance(), 15)
             if bal < 0:
                 raise RuntimeError("Сессия не авторизована (баланс недоступен). Проверьте SSID.")
-            self.client, self.account, self.is_demo = c, account, c.is_demo()
+            self.client, self.account, self.is_demo, self.stalled = c, account, c.is_demo(), None
             import hashlib
             import json
             self.identity = hashlib.sha256(f"{json.loads(v[2:])[1]['uid']}:{self.is_demo}".encode()).hexdigest()
@@ -138,7 +158,13 @@ class PocketManager:
 
     async def place(self, asset: str, direction: str, amount: float, expiry: int) -> str:
         fn = self.client.buy if direction == "call" else self.client.sell
-        trade_id, deal = await fn(asset, amount, expiry)
+        try:
+            trade_id, deal = await fn(asset, amount, expiry)
+        except Exception as e:
+            if "timeout" in f"{type(e).__name__} {e}".lower():
+                self.stalled = (time.time(), (str(e) or type(e).__name__)[:160])
+            raise
+        self.stalled = None
         try:
             # opening order as the broker confirmed it (openPrice = our entry price on PO); read once by the engine
             self.opened = {**(getattr(self, "opened", None) or {}), str(trade_id): dict(deal)}
