@@ -14,19 +14,29 @@ import { useEffect, useMemo, useState } from "react";
 import { CH_COLORS, endLabel, shadeAreas, sessionAreas, SessionLegend, stopAreas, terminalTick, TimeStrip, yDomain } from "@/components/chart/TimeShade";
 
 import { volatilityChartRows, volatilityPath, withWeightedOtc } from "@/components/chart/volatilityTrace.mjs";
+import { downsampleRows, visibleInterval } from "@/lib/perf.mjs";
 
 const VOL_TRACES = [
   { key: "vol_trade_market", label: "Не-OTC · по сделкам", color: "#A1A1AA", source: "trade", maxGap: Infinity },
   { key: "vol_background_market", label: "Не-OTC · фоновая", color: "#E4E4E7", source: "background", maxGap: 3 },
 ];
+// Thousands of trades fit in ~1300 px: draw at most this many rows (extremes, line breaks, candle-check marks and volatility kept).
+const MAX_CHART_ROWS = 2000;
+const keepRow = (row) => !!row.chk || Object.keys(row).some((key) => key.startsWith("vol_") && key !== "vol_source" && key !== "vol_stride" && row[key] != null);
 const VOL_LABELS = Object.fromEntries(VOL_TRACES.map(({ key, label }) => [key, label]));
-const volDot = ({ cx, cy, index, stroke }) => Number.isFinite(cx) && Number.isFinite(cy)
-  ? <circle key={index} cx={cx} cy={cy} r={1.4} fill={stroke} />
-  : null;
+// The trace and its dots in one shape: a dot callback would mount a component for every chart row.
+const volShape = (source, maxGapMs, color, dash) => function VolTrace({ points }) {
+  return (
+    <g>
+      <path d={volatilityPath(points, source, maxGapMs)} fill="none" stroke={color} strokeWidth={1.2} strokeDasharray={dash} />
+      {(points || []).map(({ x, y }, i) => (Number.isFinite(x) && Number.isFinite(y) ? <circle key={i} cx={x} cy={y} r={1.4} fill={color} /> : null))}
+    </g>
+  );
+};
 
 const chkDot = ({ cx, cy, payload, index }) => (payload.chk
   ? <circle key={index} cx={cx} cy={cy} r={2.6} fill={payload.chk === "ok" ? "#00E676" : "#FF3B30"} stroke="#09090b" strokeWidth={0.6} />
-  : <g key={index} />);
+  : null);
 
 function StratCard({ k, d, start }) {
   const pnl = (d?.balance ?? start) - start;
@@ -87,11 +97,16 @@ export default function VirtualDemo({ stats, settings, refresh }) {
   const [weighted, setWeighted] = useState({ series: [], weights: [] });
   useEffect(() => {
     let active = true;
-    const load = () => api.get("/volatility/otc-weighted")
-      .then(({ data }) => { if (active) setWeighted(data); }).catch(() => {});
+    let last = "";
+    const load = () => api.get("/volatility/otc-weighted", { transformResponse: (r) => r })
+      .then(({ data }) => {
+        if (!active || data === last) return;
+        last = data;
+        setWeighted(JSON.parse(data));
+      }).catch(() => {});
     load();
-    const timer = setInterval(load, 15000);
-    return () => { active = false; clearInterval(timer); };
+    const stop = visibleInterval(load, 15000);
+    return () => { active = false; stop(); };
   }, []);
   const set = settings || stats?.settings;
   useEffect(() => {
@@ -117,6 +132,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
     });
   };
   const eq = useMemo(() => withWeightedOtc(volatilityChartRows(stats?.equity || []), weighted.series), [stats?.equity, weighted.series]);
+  const eqView = useMemo(() => downsampleRows(eq, MAX_CHART_ROWS, [...Object.keys(STRATEGY_LABELS), ...Object.keys(stats?.channels || {})], keepRow), [eq, stats?.channels]);
   const otcNow = stats?.otc_volatility;
   const activeLevel = stopLvl !== "" && !Number.isNaN(parseFloat(stopLvl)) ? parseFloat(stopLvl) : null;
   const chs = byCh ? Object.entries(stats?.channels || {}) : [];
@@ -173,14 +189,14 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       <ChartTradeButton refresh={refresh} />
       <div className="h-64 border border-zinc-800 p-2" data-testid="equity-chart">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={eq} syncId="equity">
+          <LineChart data={eqView} syncId="equity" syncMethod="value">
             <CartesianGrid stroke="#27272a" strokeDasharray="2 4" />
             <XAxis dataKey="n" type="number" domain={["dataMin", "dataMax"]} stroke="#71717a" fontSize={10} tickLine={false} tickFormatter={(n) => terminalTick(eq, stats?.time_stats?.tz, n)} />
             <YAxis yAxisId="balance" stroke="#71717a" fontSize={10} tickLine={false} domain={dom} width={50} allowDataOverflow />
             <YAxis yAxisId="vol" orientation="right" stroke="#52525b" fontSize={9} tickLine={false} width={34} tickFormatter={(v) => `${Number(v).toFixed(1)}`} />
-            {sessionAreas(eq, stats?.time_stats?.tz, dom)}
-            {shade && shadeAreas(eq, stats?.time_stats, dom)}
-            {stopAreas(eq, stats?.otc_stop_intervals, dom)}
+            {sessionAreas(eq, stats?.time_stats?.tz, dom, "balance")}
+            {shade && shadeAreas(eq, stats?.time_stats, dom, "balance")}
+            {stopAreas(eq, stats?.otc_stop_intervals, dom, "balance")}
             <Tooltip
               contentStyle={{ background: "#18181b", border: "1px solid #27272a", borderRadius: 2, fontSize: 11, fontFamily: "JetBrains Mono" }}
               formatter={(v, name) => [name === "vol_weighted_otc" ? `${fmt(v, 3)}%` : VOL_LABELS[name] ? `${fmt(v, 3)}%` : `${fmt(v)}`, name === "vol_weighted_otc" ? "Волатильность OTC (взвеш.)" : VOL_LABELS[name] || names[name] || name]}
@@ -190,13 +206,13 @@ export default function VirtualDemo({ stats, settings, refresh }) {
               <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={STRATEGY_COLORS[k]} dot={k === "fixed" ? chkDot : false} strokeWidth={1.5} isAnimationActive={false} />
             ))}
             {chs.map(([k, n], i) => (
-              <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false}
-                label={endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length])} />
+              <Line key={k} yAxisId="balance" type="stepAfter" dataKey={k} stroke={CH_COLORS[i % CH_COLORS.length]} dot={false} strokeWidth={1.2} strokeDasharray="4 2" isAnimationActive={false} />
             ))}
+            {chs.map(([k, n], i) => endLabel(eq, k, n, CH_COLORS[i % CH_COLORS.length], "balance"))}
             <Line yAxisId="vol" dataKey="vol_weighted_otc" stroke="#FF3B30" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
             {VOL_TRACES.filter(({ source }) => source === "trade" ? showTradeVol : showBackgroundVol).map(({ key, color, source, maxGap, dash }) => (
-              <Line key={key} yAxisId="vol" dataKey={key} stroke={color} strokeWidth={1.2} dot={volDot} isAnimationActive={false}
-                shape={({ points }) => <path d={volatilityPath(points, source, maxGap * 60_000)} fill="none" stroke={color} strokeWidth={1.2} strokeDasharray={dash} />} />
+              <Line key={key} yAxisId="vol" dataKey={key} stroke={color} strokeWidth={1.2} dot={false} isAnimationActive={false}
+                shape={volShape(source, maxGap * 60_000, color, dash)} />
             ))}
             {stopOn && stopLvl && !Number.isNaN(parseFloat(stopLvl)) && (
               <ReferenceLine yAxisId="vol" data-testid="otc-stop-line" y={parseFloat(stopLvl)} stroke="#FF3B30" strokeDasharray="5 3" strokeWidth={1}
