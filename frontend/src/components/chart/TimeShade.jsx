@@ -1,4 +1,4 @@
-import { ReferenceArea } from "recharts";
+import { ReferenceDot, usePlotArea, useXAxisDomain, useYAxisDomain } from "recharts";
 
 export const CH_COLORS = ["#22D3EE", "#F472B6", "#FACC15", "#4ADE80", "#FB923C", "#C084FC", "#94A3B8"];
 
@@ -21,8 +21,40 @@ export function yDomain(eq, keys) {
   return [Math.floor(lo - pad), Math.ceil(hi + pad)];
 }
 
+// Background bands drawn as plain rects in one layer. Hundreds of ReferenceAreas each registered in the
+// chart store and recomputed every axis on every update, which froze the terminal.
+function BandLayer({ bands, yAxisId = 0 }) {
+  const plot = usePlotArea();
+  const xd = useXAxisDomain();
+  const yd = useYAxisDomain(yAxisId);
+  if (!plot || !xd || !yd || !bands.length) return null;
+  const [x0, x1] = [Number(xd[0]), Number(xd[xd.length - 1])];
+  const [y0, y1] = [Number(yd[0]), Number(yd[yd.length - 1])];
+  if (![x0, x1, y0, y1].every(Number.isFinite)) return null;
+  const sx = (v) => plot.x + (x1 === x0 ? 0 : ((v - x0) / (x1 - x0)) * plot.width);
+  const sy = (v) => plot.y + plot.height - (y1 === y0 ? 0 : ((v - y0) / (y1 - y0)) * plot.height);
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const xv = (v, end) => (v === "dataMin" ? x0 : v === "dataMax" ? x1 : v == null ? (end ? x1 : x0) : Number(v));
+  const yv = (v, end) => (v === "dataMin" ? y0 : v === "dataMax" ? y1 : v == null ? (end ? y1 : y0) : Number(v));
+  return (
+    <g className="recharts-layer band-layer">
+      {bands.map((b) => {
+        const xa = clamp(sx(xv(b.x1, false)), plot.x, plot.x + plot.width);
+        const xb = clamp(sx(xv(b.x2, true)), plot.x, plot.x + plot.width);
+        const ya = clamp(sy(yv(b.y1, false)), plot.y, plot.y + plot.height);
+        const yb = clamp(sy(yv(b.y2, true)), plot.y, plot.y + plot.height);
+        const w = Math.abs(xb - xa), h = Math.abs(yb - ya);
+        if (!(w > 0 && h > 0)) return null;
+        return <rect key={b.key} x={Math.min(xa, xb)} y={Math.min(ya, yb)} width={w} height={h} fill={b.fill} fillOpacity={b.fillOpacity} stroke="none" />;
+      })}
+    </g>
+  );
+}
+
+const bandLayer = (key, bands, yAxisId) => (bands.length ? <BandLayer key={key} bands={bands} yAxisId={yAxisId} /> : []);
+
 // Background: upper half = hour of day, lower half = weekday; green favourable, red unfavourable; stronger = more so.
-export function shadeAreas(eq, ts, [y0, y1]) {
+export function shadeAreas(eq, ts, [y0, y1], yAxisId) {
   if (ts?.overall == null || eq.length < 2) return [];
   const mid = (y0 + y1) / 2, out = [];
   [["h", ts.hours, mid, y1], ["wd", ts.days, y0, mid]].forEach(([key, src, a, b]) => {
@@ -31,11 +63,11 @@ export function shadeAreas(eq, ts, [y0, y1]) {
       let j = i;
       while (j + 1 < eq.length && eq[j + 1][key] === v) j += 1;
       const sc = v == null ? null : score(src?.[String(v)], ts.overall);
-      if (sc != null) out.push(<ReferenceArea key={`${key}${i}`} x1={eq[i].n} x2={eq[j].n === eq[i].n ? eq[j].n + 0.9 : eq[j].n} y1={a} y2={b} fill={color(sc)} fillOpacity={alpha(sc)} stroke="none" ifOverflow="hidden" />);
+      if (sc != null) out.push({ key: `${key}${i}`, x1: eq[i].n, x2: eq[j].n === eq[i].n ? eq[j].n + 0.9 : eq[j].n, y1: a, y2: b, fill: color(sc), fillOpacity: alpha(sc) });
       i = j + 1;
     }
   });
-  return out;
+  return bandLayer("shade", out, yAxisId);
 }
 
 function Cell({ label, c, overall, testId }) {
@@ -55,7 +87,7 @@ const isInSession = (hour, session) => session.open < session.close
   ? hour >= session.open && hour < session.close
   : hour >= session.open || hour < session.close;
 
-export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"]) {
+export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"], yAxisId) {
   if (!eq?.length) return [];
   const out = [];
   MARKET_SESSIONS.forEach((session) => {
@@ -63,15 +95,15 @@ export function sessionAreas(eq, tz, [y0, y1] = ["dataMin", "dataMax"]) {
       if (!eq[i]?.time || !isInSession(hourAt(eq[i].time), session)) continue;
       let j = i;
       while (j + 1 < eq.length && eq[j + 1]?.time && isInSession(hourAt(eq[j + 1].time), session)) j += 1;
-      out.push(<ReferenceArea key={`${session.id}-${i}`} x1={eq[i].n} x2={eq[j].n === eq[i].n ? eq[j].n + 0.9 : eq[j].n} y1={y0} y2={y1} fill={session.color} fillOpacity={0.045} stroke="none" ifOverflow="hidden" />);
+      out.push({ key: `${session.id}-${i}`, x1: eq[i].n, x2: eq[j].n === eq[i].n ? eq[j].n + 0.9 : eq[j].n, y1: y0, y2: y1, fill: session.color, fillOpacity: 0.045 });
       i = j;
     }
   });
-  return out;
+  return bandLayer("sessions", out, yAxisId);
 }
 
 // Red bands where all trading was paused by the global OTC stop (intervals: {from, to|null}, to=null = still stopped).
-export function stopAreas(eq, intervals, [y0, y1]) {
+export function stopAreas(eq, intervals, [y0, y1], yAxisId) {
   if (!eq?.length || !intervals?.length) return [];
   const nAt = (iso, last) => {
     let found = null;
@@ -82,15 +114,14 @@ export function stopAreas(eq, intervals, [y0, y1]) {
     }
     return found;
   };
-  return intervals.map((iv, i) => {
+  return bandLayer("otc-stop", intervals.map((iv, i) => {
     let x1 = iv.from ? nAt(iv.from, false) : null;
     let x2 = iv.to ? nAt(iv.to, true) : null;
     if (iv.from && x1 == null) x1 = eq[0].n;
     if (iv.to && x2 == null) x2 = eq[eq.length - 1].n;
     if (typeof x1 === "number" && typeof x2 === "number" && x2 <= x1) x2 = x1 + 0.9;
-    return <ReferenceArea key={`otc-stop-${i}`} x1={x1 ?? "dataMin"} x2={x2 ?? "dataMax"} y1={y0} y2={y1}
-      fill="#FF3B30" fillOpacity={0.1} stroke="none" ifOverflow="hidden" />;
-  });
+    return { key: `otc-stop-${i}`, x1: x1 ?? "dataMin", x2: x2 ?? "dataMax", y1: y0, y2: y1, fill: "#FF3B30", fillOpacity: 0.1 };
+  }), yAxisId);
 }
 
 const fmtCache = new Map();
@@ -147,12 +178,12 @@ export function TimeStrip({ ts, prefix = "time" }) {
   );
 }
 
-// Label at the end of each split segment of a channel line.
-export const endLabel = (eq, key, name, fill) => {
+// Label at the end of each split segment of a channel line: one reference point, not a label per data point.
+export const endLabel = (eq, key, name, fill, yAxisId) => {
   let last = -1;
   eq.forEach((p, i) => { if (p[key] != null) last = i; });
-  return function EndLabel({ x, y, index }) {
-    if (index !== last) return null;
-    return <text x={x - 4} y={y - 4} textAnchor="end" fill={fill} fontSize={9} fontFamily="JetBrains Mono">{name.slice(0, 18)}</text>;
-  };
+  if (last < 0) return null;
+  const at = eq[last];
+  return <ReferenceDot key={`end-${key}`} yAxisId={yAxisId} x={at.n} y={at[key]} r={0} ifOverflow="visible"
+    label={{ content: ({ viewBox }) => <text x={viewBox.x - 4} y={viewBox.y - 4} textAnchor="end" fill={fill} fontSize={9} fontFamily="JetBrains Mono">{name.slice(0, 18)}</text> }} />;
 };
