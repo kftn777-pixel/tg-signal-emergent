@@ -328,6 +328,7 @@ async def read_images(images: list, caption: str, focus: bool = False) -> dict:
 
 
 QUOTA_RX = re.compile(r"insufficient_quota|no credits remaining|credit_balance_exhausted|billing", re.I)
+VISION_BUDGET_S, CARD_BUDGET_S = 6.0, 20.0
 VISION_DOWN: dict = {}  # last provider failure that needs the user (no credits): {"at": ts, "error": text}
 
 
@@ -480,7 +481,11 @@ async def deliver(manager, messages, chat_id, edit: bool = False):
                 img = await to_image_bytes(data, m)
                 image_bytes_list.append(img)
             ai_started = asyncio.get_running_loop().time()
-            out, reader = await read_visual(image_bytes_list, caption, extra)
+            # Messages of a channel are handled one by one: a slow screenshot read held the trader's next plan text 20–28 s (28.12:
+            # «14:19 открыли покупку» → «Опоздание 28 сек»). A captioned screenshot is a report/confirmation — its caption already
+            # carries the meaning, so vision gets a short budget; a caption-less image may be the start card and keeps a longer one.
+            budget = VISION_BUDGET_S if caption else CARD_BUDGET_S
+            out, reader = await asyncio.wait_for(read_visual(image_bytes_list, caption, extra), budget)
             t_ai = loop.time() - ai_started
             if out.get("ambiguous"):
                 extra["image_ambiguous"] = True
@@ -497,7 +502,12 @@ async def deliver(manager, messages, chat_id, edit: bool = False):
                 focus_images = []
                 for image_bytes in image_bytes_list:
                     focus_images.extend((image_bytes, await asyncio.to_thread(lower_region, image_bytes)))
-                focused = await asyncio.gather(*(read_one(b) for b in focus_images))
+                left = ai_started + budget - loop.time()
+                try:
+                    focused = await asyncio.wait_for(asyncio.gather(*(read_one(b) for b in focus_images)), left) if left > 0.5 else []
+                except asyncio.TimeoutError:
+                    extra["image_focus_skipped"] = f"уточняющее чтение не уложилось в {budget:g} с — сообщение не задерживаем"
+                    focused = []
                 for candidate in focused:
                     if candidate.get("asset") or candidate.get("direction") or candidate.get("signal_text") or candidate.get("visible_text"):
                         out = {**out, **{k: v for k, v in candidate.items() if v not in (None, "")}}

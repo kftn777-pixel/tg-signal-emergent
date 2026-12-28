@@ -698,8 +698,15 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
         import recon
         sync = recon.candle_sync(ch) and sig["source"] == "telegram" and sig.get("origin") not in ("voice", "video")
         done_dir = (sess.get("executed") or {}).get(mkey)
+        # executed.<minute> is also set for a trader entry we only recorded (late message, no price): that is not «исполнено»
+        no_trade = bool((sess.get("noentry") or {}).get(mkey))
         if sig.get("origin") not in ("voice", "video") and done_dir == sp["direction"]:
-            await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, note="Сессия: уже исполнено по плану", role="confirm")
+            note = (f"Сессия: свеча {minute} уже учтена как вход трейдера, нашей сделки на ней нет (вход только на границе минуты) — "
+                    f"подтверждение, следующую свечу решает план") if no_trade else "Сессия: уже исполнено по плану"
+            await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, note=note, role="confirm")
+        elif sync and done_dir and no_trade:
+            await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, role="confirm",
+                             note=f"Сессия: свеча {minute} уже учтена как вход трейдера без нашей сделки — подтверждение, следующую свечу решает план")
         elif sync and done_dir:
             # This candle is already the bot's position (plan branch): the trader's message only confirms it — log the divergence
             div = {"minute": minute, "trader": sp["direction"], "bot": done_dir, "source": "скрин" if sp.get("shot") else "текст"}
@@ -1105,7 +1112,8 @@ async def session_trade(uid, sig, sess, key, direction, overlap, minute, s, ch, 
         bpx = (sess.get("bpx") or {}).get(day + minute.replace(":", ""))
         await db.channel_sessions.update_one(key, {"$set": {"step": sess.get("step", 0) + 1 if overlap else 0, "last_signal_id": None, "last_open_price": bpx,
                                                             "last_direction": direction, "last_minute": minute, "updated_at": iso(),
-                                                            f"executed.{day}{minute.replace(':', '')}": direction}})
+                                                            f"executed.{day}{minute.replace(':', '')}": direction,
+                                                            f"noentry.{day}{minute.replace(':', '')}": True}})
         role = "confirm" if note else "plan"
         note = note or f"План трейдера: сообщение через {int(late)} с после открытия свечи — в эту свечу не входим, вход по плану на закрытии свечи"
         await set_signal(sig["id"], status="ignored", parsed={"is_signal": True, "asset": sess["asset"], "otc": sess["otc"], "direction": direction,

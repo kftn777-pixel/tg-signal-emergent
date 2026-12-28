@@ -244,3 +244,69 @@ def test_get_price_skips_a_dead_po_and_uses_the_market(monkeypatch):
 
     monkeypatch.setattr(prices, "market_price", market)
     assert asyncio.run(prices.get_price(PO(), "GBPUSD_otc", "GBPUSD")) == (1.2771, "yahoo") and not calls
+
+
+# ── «уже исполнено по плану» only when our trade is really there ─────────────────────────────────────────────────────────────
+
+SHOT_1402 = ('14:02:26', 'Первое перекрытие\nПервое перекрытие\nGBP/USD OTC покупка M1 вход 14:02',
+             shot('GBP/USD', 'GBP/USD OTC; 14:02:02 UTC+3; ▲ 5,000 ₽; Время 00:01:00; Сумма 5,000', 'Первое перекрытие', 'call', image_entry_time='14:02'))
+
+
+def _no_price(sim, monkeypatch):
+    async def dead_ticks(sym, n):
+        await asyncio.sleep(30)
+        return []
+
+    async def slow(*a, **kw):
+        await asyncio.sleep(30)
+        return None, None
+    monkeypatch.setattr(sim.po.client, "ticks", dead_ticks)
+    monkeypatch.setattr(prices, "market_price", slow)
+
+
+def test_confirm_of_a_candle_we_did_not_trade_is_not_called_executed(sim, monkeypatch):
+    """28.12 11:02:38: «В 14:02 открыли покупку» was noted «Сессия: уже исполнено по плану» although the 14:02 plan entry was skipped."""
+    _no_price(sim, monkeypatch)
+    msgs = SESSION_1228[:5] + [SHOT_1402, SESSION_1228[5]]
+    r = run_session(sim, monkeypatch, msgs, MOVES_1228, "2026-12-28", "14:03")
+    assert not [b for b in sim.po.placed if b["at"] > datetime(2026, 12, 28, 14, 1, tzinfo=MSK).timestamp()], r.dump
+    note = r.by(SESSION_1228[5][1])["note"]
+    assert "уже исполнено по плану" not in note and "нашей сделки на ней нет" in note, r.dump
+
+
+def test_confirm_of_a_traded_candle_stays_executed(sim, monkeypatch):
+    msgs = SESSION_1228[:5] + [SHOT_1402, SESSION_1228[5]]
+    r = run_session(sim, monkeypatch, msgs, MOVES_1228, "2026-12-28", "14:03")
+    assert ("14:02", "call") in entries(sim), r.dump
+    assert r.by(SESSION_1228[5][1])["note"] == "Сессия: уже исполнено по плану", r.dump
+
+
+# ── a slow screenshot read no longer holds the next plan text ────────────────────────────────────────────────────────────────
+
+def test_captioned_screenshot_read_is_capped_and_caption_still_delivered(monkeypatch):
+    import tg_media
+    from test_goodtrade_start_card import FakeMsg, Photo, tl
+    calls = []
+
+    async def slow_vision(images, caption, focus=False):
+        calls.append(focus)
+        await asyncio.sleep(30)
+        return {}
+
+    monkeypatch.setattr(tg_media, "read_images", slow_vision)
+    monkeypatch.setattr(tg_media, "VISION_BUDGET_S", 0.3)
+    m = _mgr(monkeypatch)
+    loop_t = []
+
+    async def go():
+        t0 = asyncio.get_running_loop().time()
+        await m.m._deliver_messages([FakeMsg(11653, "Второе перекрытие", media=tl("MessageMediaPhoto", photo=Photo()), photo=Photo())], CH_ID)
+        loop_t.append(asyncio.get_running_loop().time() - t0)
+    asyncio.run(go())
+    text, _, _, extra = m.got[0]
+    assert loop_t[0] < 3 and text == "Второе перекрытие" and extra["image_status"] == "error", (loop_t, extra)
+
+
+def _mgr(monkeypatch):
+    import test_goodtrade_start_card as sc
+    return sc.mgr.__wrapped__(monkeypatch)
