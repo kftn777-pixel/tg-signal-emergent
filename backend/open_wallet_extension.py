@@ -44,7 +44,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     const c = (await chrome.storage.session.get('wallet:' + tab.id))['wallet:' + tab.id];
     if (!c || Date.now() - c.at > 2 * 3600000) return { error: 'SSID этой вкладки ещё не получен. Обновите вкладку Pocket Option после установки помощника.' };
     if (typeof m.request_id !== 'string' || m.request_id.length < 20) return { error: 'Запрос подключения недействителен' };
-    const response = await fetch(APP + '/api/pocket/open-wallet/capture', { method: 'POST', headers: H(), body: JSON.stringify({ request_id: m.request_id, ssid: c.ssid }) });
+    const response = await fetch((typeof API === 'string' ? API : APP) + '/api/pocket/open-wallet/capture', { method: 'POST', headers: H(), body: JSON.stringify({ request_id: m.request_id, ssid: c.ssid }) });
     if (!response.ok) return { error: 'Не удалось передать SSID. Проверьте привязку помощника к этому профилю.' };
     await chrome.storage.session.remove('wallet:' + tab.id);
     const data = await response.json();
