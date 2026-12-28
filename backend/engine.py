@@ -1235,27 +1235,33 @@ LATE_ORIGIN = {"$or": [{"status": "skipped"}, {"status": "ignored", "note": {"$r
 SCALE_TOL = 0.0005
 
 
-async def bot_trade_for(uid: str, sig_id: str | None) -> dict | None:
+async def bot_trade_for(uid: str, sig_id: str | None, quote_source: str | None = None) -> dict | None:
     """Our own entry on a signal and the price it went in at: the PO deal price, compared in the same quote scale as the fresh price.
     If the PO deal price and the PO quote stream disagree at the entry moment, the stream entry price (taken at the same instant) is used."""
     if not sig_id:
         return None
+    if quote_source and quote_source != "pocket":
+        matching = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "shadow": {"$ne": True},
+                                             "open_price_source": quote_source, "open_price": {"$ne": None}},
+                                            {"_id": 0, "open_price": 1, "direction": 1, "signal_direction": 1})
+        if matching:
+            return {**matching, "basis": "bot_trade", "price_source": quote_source}
     po_t = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "pocket", "status": {"$nin": ["error", "skipped"]},
                                      "po_trade_id": {"$ne": None}, "first_entry_late": {"$ne": True}}, {"_id": 0})
     if po_t:
         deal, stream = po_t.get("po_open_price"), po_t.get("stream_open_price")
         d = po_t.get("signal_direction") or po_t["direction"]
         if deal and stream and abs(deal - stream) / stream > SCALE_TOL:
-            return {"open_price": stream, "direction": d, "basis": "po_stream", "scale": {"deal": deal, "stream": stream}}
+            return {"open_price": stream, "direction": d, "basis": "po_stream", "price_source": po_t.get("stream_open_source") or "pocket", "scale": {"deal": deal, "stream": stream}}
         if deal and not stream:
-            return {"open_price": deal, "direction": d, "basis": "po_deal"}
+            return {"open_price": deal, "direction": d, "basis": "po_deal", "price_source": "pocket-deal"}
         if stream:
-            return {"open_price": stream, "direction": d, "basis": "po_entry"}
+            return {"open_price": stream, "direction": d, "basis": "po_entry", "price_source": po_t.get("stream_open_source") or "pocket"}
     for kind in ("virtual", "pocket"):
         t = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": kind, "shadow": {"$ne": True}, "open_price": {"$ne": None}},
-                                     {"_id": 0, "open_price": 1, "direction": 1, "signal_direction": 1})
+                                     {"_id": 0, "open_price": 1, "direction": 1, "signal_direction": 1, "open_price_source": 1, "price_source": 1})
         if t:
-            return {**t, "basis": "bot_trade"}
+            return {**t, "basis": "bot_trade", "price_source": t.get("open_price_source") or t.get("price_source")}
     return None
 
 
@@ -1269,7 +1275,7 @@ async def _prewarm(po, at: float) -> None:
         pass
 
 
-BACKUP_GRACE = 0.25  # the backup quote may land this long after the decision moment; the entry still goes out before the close
+BACKUP_GRACE = 0.25  # backup quotes cannot delay the entry beyond the closing window
 
 
 def po_state(po) -> str:
@@ -1286,16 +1292,48 @@ async def _market_quote(asset: str):
         return None, None
 
 
+async def _plan_backup(task, until: float):
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), max(0.05, until + BACKUP_GRACE - time.time()))
+    except Exception:
+        return None, None
+
+
+def quote_family(source: str | None) -> str | None:
+    if source in ("pocket", "pocket-demo", "pocket-deal"):
+        return "demo"
+    return source
+
+
+async def plan_entry_quote(uid: str, po_asset: str, asset: str):
+    """Virtual entry reference: fresh DEMO, then fresh REAL, then virtual market quote."""
+    async def demo():
+        return await prices.demo_live_price(uid, po_asset, at=time.time())
+
+    async def real():
+        return await prices.real_live_price(uid, po_asset, max_age_s=3, at=time.time())
+
+    sources = {"pocket": demo, "pocket-real": real, "yahoo": lambda: _market_quote(asset)}
+    for name in sources:
+        try:
+            quote, src = await asyncio.wait_for(sources[name](), 0.35)
+            if quote is not None:
+                return quote, src
+        except Exception:
+            pass
+    return None, None
+
+
 async def _price_until(po, po_asset: str, until: float):
     """Newest PO tick price obtained before `until` (None when PO gives nothing in time)."""
     last = None
     while po.connected and until - time.time() > 0.05:
-        _, p = await _candle_now(po, po_asset, int(time.time()) - 3, timeout=until - time.time())
+        _, p, ts = await _candle_now(po, po_asset, int(time.time()) - 3, timeout=until - time.time(), fresh_at=time.time())
         if p is None:
             break
-        last = p
+        last, last_ts = p, ts
         await asyncio.sleep(min(0.2, max(0.0, until - time.time() - 0.05)))
-    return last
+    return last if last is not None and 0 <= until - last_ts <= 3 else None
 
 
 async def pending_plan_signal(uid: str, chat_id) -> dict | None:
@@ -1376,17 +1414,20 @@ def _late_s(s: dict, hhmm) -> float:
     return d + 86400 if d < -43200 else d
 
 
-async def _candle_now(po, po_asset: str, m_ts: int, timeout: float = 3.0):
+async def _candle_now(po, po_asset: str, m_ts: int, timeout: float = 3.0, fresh_at: float | None = None):
     """(open of the 1-min candle starting at m_ts, latest price) from PO per-second ticks."""
     for sym in (po_asset,) + ((po_asset + "_otc",) if not po_asset.endswith("_otc") else ()):
         try:
             tk = await asyncio.wait_for(po.client.ticks(sym, int(time.time() - m_ts) + 5), timeout)
         except Exception:
             continue
+        if tk and fresh_at is not None and not 0 <= fresh_at - float(tk[-1][0]) <= 3:
+            continue
         if tk:
             op = next((float(p) for ts, p in tk if int(ts) >= m_ts), None)
-            return op, float(tk[-1][1])
-    return None, None
+            result = (op, float(tk[-1][1]))
+            return (*result, float(tk[-1][0])) if fresh_at is not None else result
+    return (None, None, None) if fresh_at is not None else (None, None)
 
 
 def apply_channel_direction(p: dict) -> None:
@@ -1504,10 +1545,12 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         # The branch is decided DECIDE s before the close, the entry is sent ENTRY_BEFORE_CLOSE_S before it without waiting
         until = t_ts - DECIDE
         await asyncio.sleep(max(0, until - CLOSE_READ - time.time()))
-        # the same quote source the virtual account settles on, fetched in parallel: a silent PO stream must not cost the decision
-        backup = asyncio.ensure_future(_market_quote(sess["asset"]))
-        cur = await _price_until(po, po_asset, until)
+        # Pre-fetch both fallbacks without spending the decision/entry window on a silent socket.
+        real_backup = asyncio.ensure_future(prices.real_live_price(uid, po_asset, max_age_s=3, at=until))
+        market_backup = asyncio.ensure_future(_market_quote(sess["asset"]))
+        cur = await _price_until(po, po_asset, until) if po.account == "demo" else None
         cur_src = "pocket" if cur is not None else None
+        demo_why = None if cur is not None else "DEMO не дал свежую котировку (нет тика или тик старше 3 с)"
         op = None
         if opening:
             try:
@@ -1516,28 +1559,30 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
                 op = None
         trader_dir, basis = sess["last_direction"], "trader_candle"
         ref_sid = (await db.channel_sessions.find_one(key, {"_id": 0, "last_signal_id": 1}) or {}).get("last_signal_id")
-        ref = await bot_trade_for(uid, ref_sid)
+        if cur is None:
+            cur, cur_src = await _plan_backup(real_backup, until)
+            if cur_src != "pocket-real":
+                cur, cur_src = None, None
+        if cur is None:
+            cur, cur_src = await _plan_backup(market_backup, until)
+        for task in (real_backup, market_backup):
+            if not task.done():
+                task.cancel()
+        ref = await bot_trade_for(uid, ref_sid, cur_src)
         scale = None
         if ref:
-            # «зайдёт / не зайдёт» = our own current entry: our PO entry price vs the fresh PO price now (never the trader candle / candle_check)
+            # Compare the previous entry in the selected quote family when its virtual price was recorded there.
             op, trader_dir, basis = ref["open_price"], ref.get("signal_direction") or ref["direction"], ref["basis"]
             scale = ref.get("scale")
         if op is None:
             op = sess.get("last_open_price")
-        if cur is None:
-            try:
-                cur, cur_src = await asyncio.wait_for(asyncio.shield(backup), max(0.05, until + BACKUP_GRACE - time.time()))
-            except Exception:
-                cur, cur_src = None, None
-        if not backup.done():
-            backup.cancel()
         if cur is not None:
             # the price at this boundary = the open of the trader's next entry: if we skip it, the next decision still has its entry price
             # (Motor returns a Future, not a coroutine: ensure_future, never create_task — create_task raised and killed every overlap)
             asyncio.ensure_future(db.channel_sessions.update_one(key, {"$set": {f"bpx.{day}{plan_t.replace(':', '')}": cur}}))
         if op is None or cur is None:
             why = (f"цена входа {'есть' if op is not None else 'нет'}, текущая цена {'есть' if cur is not None else 'нет'}, "
-                   f"Pocket Option {po_state(po)}")
+                   f"{demo_why}; REAL не дал свежую котировку; Pocket Option {po_state(po)}")
             log.warning("plan entry %s skipped, no price at the decision: %s", sig["id"], why)
             await set_signal(sig["id"], status="skipped", decide={"open": op, "price": cur, "branch": None, "at": iso(), "why": why},
                              note=f"Нет цены в момент решения (за {DECIDE:g} с до закрытия свечи) — результат прошлого входа неизвестен, "
@@ -1545,8 +1590,13 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             return
         color = candle_color(op, cur)
         won = entry_won(trader_dir, color)
+        quote_note = f"котировка решения: {cur_src}" + (f"; {demo_why}" if demo_why else "") + (
+            "; REAL не дал свежую котировку" if demo_why and cur_src != "pocket-real" else "")
+        reference_source = ref.get("price_source") if ref else None
+        if reference_source and quote_family(reference_source) != quote_family(cur_src):
+            quote_note += f"; источник цены прошлого входа: {reference_source} (отличается)"
         dec = {"open": op, "price": cur, "trader_dir": trader_dir, "color": color, "branch": "win" if won else "loss", "basis": basis, "at": iso(),
-               "price_source": cur_src, **({"scale_mismatch": scale} if scale else {})}
+               "price_source": cur_src, "quote_reason": quote_note, **({"scale_mismatch": scale} if scale else {})}
         if color == "doji":
             log.info("plan entry %s: doji (entry %s = price %s) — previous entry counted as not won", sig["id"], op, cur)
             dec["doji"] = True
@@ -1554,13 +1604,12 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             asyncio.create_task(record_result_read(uid, ref_sid, {"price": cur, "open": op, "direction": trader_dir, "color": color, "won": won, "at": iso(),
                                                                    "plan_signal_id": sig["id"]}))
         res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'в минус'}"
-        if cur_src != "pocket":
-            res_txt += f" (Pocket Option не дал котировку — цена {cur_src})"
+        res_txt += f" ({quote_note})"
         cur_s = await db.channel_sessions.find_one(key, {"_id": 0})
         if fut.done():
             return  # cancelled by close_series (pair change / session end), the reason is already on the row
         if (cur_s or {}).get("gen") != gen:
-            await set_signal(sig["id"], status="skipped", decide=dec, note="Вход по плану отменён: серия закрыта (смена пары/конец сессии/стоп)")
+            await set_signal(sig["id"], status="skipped", decide=dec, note=f"Вход по плану отменён: серия закрыта (смена пары/конец сессии/стоп); {quote_note}")
             return
         cap, depth = series_cap(s), int(cur_s.get("step") or 0)
         over = not won and depth >= cap and not cur_s.get("series_reset")
@@ -1596,7 +1645,7 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
                                  note=f"{res_txt.capitalize()} — {series_over_note(cap, bool(cur_s.get('series_reset')) and not over)}")
                 return
             step = depth + 1 if cur_s.get("last_signal_id") else 0
-        br = {"direction": plan["direction"], "stream_open": cur, **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
+        br = {"direction": plan["direction"], "stream_open": cur, "stream_open_source": cur_src, "decision_quote_note": quote_note, **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": s["mg_multiplier"], "depth": step}}
                                                  if plan.get("overlap") and cur_s.get("last_signal_id") else {})}
         if not fut.done():
             fut.set_result(br)  # release the waiting trade FIRST — bookkeeping must not delay the entry
@@ -1829,6 +1878,13 @@ async def execute(uid: str, sig_id: str, p: dict, ch) -> None:
         return
     await sync_virtual_to_broker(uid, sig_id, s)
     notes = [str(r) for r in results if r]
+    if p.get("decision_quote_note"):
+        notes.insert(0, p["decision_quote_note"])
+        entry = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "shadow": {"$ne": True}},
+                                         {"_id": 0, "open_price_source": 1})
+        entry_src = (entry or {}).get("open_price_source")
+        if entry_src and quote_family(entry_src) != quote_family(p.get("stream_open_source")):
+            notes.append(f"источник цены входа: {entry_src} (отличается от решения)")
     reversal = {"channel_reversed": True, "entry_direction": p["direction"]} if p.get("signal_direction") else {}
     await set_signal(sig_id, status="done", note="; ".join(notes), **reversal)
     if s["notify_virtual"]:
@@ -2124,7 +2180,7 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
 async def po_mirror_entry(ctx: dict, p: dict) -> dict:
     """Virtual side of a session entry: the same moment and price as the PO order; on its own only if PO did not place."""
     t_fire = time.time()
-    live = asyncio.create_task(prices.live_price(ctx["uid"], p["po_asset"]))
+    live = asyncio.create_task(plan_entry_quote(ctx["uid"], p["po_asset"], p["asset"]))
     try:
         await asyncio.wait_for(ctx["po_evt"].wait(), 8)
     except asyncio.TimeoutError:
@@ -2401,7 +2457,7 @@ async def run_real(ctx: dict, p: dict, s: dict):
             deal_open = next((float(deal[k]) for k in ("openPrice", "open_price") if isinstance(deal, dict) and deal.get(k)), None)
             if p.get("close_at"):
                 timing.update(ack_s=round(time.time() - sent, 3), **({"po_open_price": deal_open} if deal_open else {}),
-                              **({"stream_open_price": p["stream_open"]} if p.get("stream_open") else {}))
+                              **({"stream_open_price": p["stream_open"], "stream_open_source": p.get("stream_open_source") or "pocket"} if p.get("stream_open") else {}))
             # Record broker identity before releasing the recovery/placement lock, not after slow analytics.
             await db.trades.update_one({"id": t["id"], "user_id": uid}, {"$set": {"po_trade_id": trade_id, "broker_placed_at": placed_at, "opened_at": placed_at,
                                                                         **({"candle_entry": True} if p.get("fire_at") else {}), **timing}})

@@ -116,6 +116,23 @@ async def _po_check(uid: str, s: dict) -> dict:
             "hint": None if ok else "Нажмите «Исправить» — бот переподключится. Если не поможет — обновите SSID.", "fix": None if ok else "po_reconnect"}
 
 
+async def _real_quote_check(uid: str, s: dict) -> dict:
+    """Quote-only REAL mirror is healthy only while frames arrive; cached balance is not evidence."""
+    import recon
+    pm = recon._real.get(uid)
+    if not s.get("po_dual") or not s.get("po_ssid_real"):
+        return {"key": "real_quote", "ok": True, "title": "SSID REAL устарел", "detail": "зеркало не настроено", "fix": None}
+    if not pm or not pm.connected:
+        detail = pm.error if pm and pm.error else "нет соединения REAL для котировок"
+    else:
+        detail = pm.stall_note() if hasattr(pm, "stall_note") else None
+        if not detail:
+            return {"key": "real_quote", "ok": True, "title": "SSID REAL устарел", "detail": "котировки REAL поступают", "fix": None}
+    log.warning("SSID REAL устарел: %s", detail)
+    return {"key": "real_quote", "ok": False, "title": "SSID REAL устарел", "detail": detail,
+            "hint": "Обновите SSID REAL на панели Pocket Option — котировки зеркала недоступны; ставки остаются на DEMO.", "fix": None}
+
+
 async def diagnose(uid: str) -> dict:
     from db import get_settings
     s = await get_settings(uid)
@@ -167,9 +184,10 @@ async def doctor_loop() -> None:
             async for s in db.settings.find({}):
                 uid = s["_id"]
                 import watch
-                for chk in (await _tg_check(uid, s), await _po_check(uid, s)):
+                for chk in (await _tg_check(uid, s), await _po_check(uid, s), await _real_quote_check(uid, s)):
                     if chk["ok"]:
-                        await watch.diag_ok(uid, chk["key"], s)
+                        if chk["key"] != "real_quote":
+                            await watch.diag_ok(uid, chk["key"], s)
                         continue
                     if chk.get("fix") and (chk["key"] == "telegram" or s.get("po_autoconnect")):
                         try:
@@ -177,7 +195,7 @@ async def doctor_loop() -> None:
                         except Exception as e:
                             await event(uid, chk["key"], "error", f"Самовосстановление не удалось: {chk['title']}", str(e))
                             await watch.diag_alert(uid, chk, f"Исправить автоматически не получилось: {str(e)[:150]}.")
-                    elif chk["key"] == "pocket" and (s.get("po_autoconnect") or s.get("auto_trade")):
+                    elif chk["key"] == "real_quote" or (chk["key"] == "pocket" and (s.get("po_autoconnect") or s.get("auto_trade"))):
                         await watch.diag_alert(uid, chk, "Бот не может исправить это сам.")
         except Exception as e:
             log.warning("doctor: %s", e)
