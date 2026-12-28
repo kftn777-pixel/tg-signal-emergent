@@ -7,7 +7,7 @@ from pymongo import ReturnDocument
 from telethon.helpers import add_surrogate, del_surrogate
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.types import (
-    Channel, DocumentAttributeAnimated, DocumentAttributeFilename, DocumentAttributeVideo,
+    Channel, DocumentAttributeAnimated, DocumentAttributeAudio, DocumentAttributeFilename, DocumentAttributeVideo,
     MessageEntityTextUrl, MessageEntityUrl, MessageMediaDocument, MessageMediaPhoto,
     MessageMediaPoll, MessageMediaWebPage,
 )
@@ -31,6 +31,7 @@ def _message(msg):
     media = getattr(msg, "media", None)
     attributes = getattr(doc, "attributes", None) or []
     video = next((a for a in attributes if isinstance(a, DocumentAttributeVideo)), None)
+    audio = next((a for a in attributes if isinstance(a, DocumentAttributeAudio)), None)
     filename = next((a.file_name for a in attributes if isinstance(a, DocumentAttributeFilename)), None)
     if isinstance(media, MessageMediaWebPage):
         kind = "webpage"
@@ -45,6 +46,8 @@ def _message(msg):
             kind = "animation"
         elif video or (getattr(doc, "mime_type", "") or "").startswith("video/"):
             kind = "video"
+        elif audio:
+            kind = "voice" if audio.voice else "audio"
         else:
             kind = "document"
     else:
@@ -64,11 +67,11 @@ def _message(msg):
                           "url": entity.url if isinstance(entity, MessageEntityTextUrl) else del_surrogate(text_utf16[entity.offset:entity.offset + entity.length])})
     return {
         "id": msg.id, "date": _date(getattr(msg, "date", None)), "edit_date": _date(getattr(msg, "edit_date", None)),
-        "text": text, "media_type": kind, "duration": getattr(video, "duration", None),
+        "text": text, "media_type": kind, "duration": getattr(video, "duration", None) or getattr(audio, "duration", None),
         "width": getattr(video, "w", None) or getattr(dimensions, "w", None),
         "height": getattr(video, "h", None) or getattr(dimensions, "h", None),
         "file_size": getattr(doc, "size", None) or getattr(dimensions, "size", None) or
-                     max(getattr(dimensions, "sizes", None) or [0]),
+                     max(getattr(dimensions, "sizes", None) or [None]),
         "mime": getattr(doc, "mime_type", None), "file_name": filename,
         "grouped_id": str(msg.grouped_id) if getattr(msg, "grouped_id", None) else None,
         "album_siblings": [], "views": getattr(msg, "views", None), "forwards": getattr(msg, "forwards", None),
