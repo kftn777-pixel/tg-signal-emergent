@@ -151,3 +151,27 @@ def test_decision_prefers_matching_previous_virtual_entry(monkeypatch):
     assert ref["open_price"] == 1.25 and ref["price_source"] == "pocket-real"
     assert calls == [{"user_id": "u", "signal_id": "previous", "kind": "virtual", "shadow": {"$ne": True},
                       "open_price_source": "pocket-real", "open_price": {"$ne": None}}]
+
+
+def test_mirror_virtual_without_dual_still_warms_real_quotes(monkeypatch):
+    import recon
+    calls = []
+
+    async def feed(uid):
+        calls.append(uid)
+        return object()
+
+    monkeypatch.setattr(recon, "real_feed", feed)
+    monkeypatch.setattr(recon, "_real", {})
+    setting = {"mirror_virtual": True, "po_dual": False, "po_ssid_real": "configured"}
+    asyncio.run(elog._warm_real_quotes("u", setting))
+    assert calls == ["u"]
+    chk = asyncio.run(elog._real_quote_check("u", setting))
+    assert not chk["ok"] and "нет соединения REAL" in chk["detail"]
+    assert not hasattr(recon._real, "place")  # only the quote connection is opened; no placement path
+
+
+def test_real_quote_check_visible_in_diagnosis_source():
+    import inspect
+    source = inspect.getsource(elog.diagnose)
+    assert "_real_quote_check(uid, s)" in source
