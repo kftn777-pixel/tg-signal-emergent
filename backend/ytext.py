@@ -8,7 +8,7 @@ import os
 import secrets
 import zipfile
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -36,7 +36,7 @@ PO_RELAY = r"""window.addEventListener("message", (e) => {
 """
 
 MANIFEST = {
-    "manifest_version": 3, "name": "Signal Hub · помощник бота", "version": "2.2",
+    "manifest_version": 3, "name": "Signal Hub · помощник бота", "version": "2.3",
     "description": "Передаёт в торгового бота cookies YouTube и свежий SSID Pocket Option.",
     "permissions": ["cookies", "alarms", "storage", "tabs"], "background": {"service_worker": "background.js"},
     "action": {"default_title": "Отправить cookies YouTube и проверить SSID Pocket Option"},
@@ -47,6 +47,7 @@ MANIFEST = {
 }
 
 BACKGROUND = r"""importScripts("config.js");
+const API_BASE = typeof API === "string" ? API : APP;
 const DOMAINS = ["youtube.com", "google.com"];
 async function collect() {
   const all = [];
@@ -58,13 +59,13 @@ async function push(force) {
   try {
     const h = { "X-Ext-Token": TOKEN, "Content-Type": "application/json" };
     if (!force) {
-      const r = await fetch(APP + "/api/youtube/ext/need", { headers: h });
+      const r = await fetch(API_BASE + "/api/youtube/ext/need", { headers: h });
       if (!r.ok) return badge("!", "#FF3B30");
       if (!(await r.json()).need) return;
     }
     const cookies = await collect();
     if (!cookies.some((c) => c.domain.includes("youtube.com"))) return badge("вход", "#F5A623");
-    const r = await fetch(APP + "/api/youtube/ext/push", { method: "POST", headers: h, body: JSON.stringify({ cookies }) });
+    const r = await fetch(API_BASE + "/api/youtube/ext/push", { method: "POST", headers: h, body: JSON.stringify({ cookies }) });
     await badge(r.ok ? "ok" : "!", r.ok ? "#00C853" : "#FF3B30");
   } catch (e) { badge("!", "#FF3B30"); }
 }
@@ -74,14 +75,14 @@ chrome.runtime.onMessage.addListener((m, sender) => {
   if (!m || typeof m.ssid !== "string") return;
   if (!isPocketUrl(sender.url)) return;
   cacheOpenWallet(sender, m.ssid);
-  fetch(APP + "/api/youtube/ext/po-ssid", { method: "POST", headers: H(), body: JSON.stringify({ ssid: m.ssid }) })
+  fetch(API_BASE + "/api/youtube/ext/po-ssid", { method: "POST", headers: H(), body: JSON.stringify({ ssid: m.ssid }) })
     .then((r) => badge(r.ok ? "PO" : "!", r.ok ? "#00C853" : "#FF3B30")).catch(() => badge("!", "#FF3B30"));
   const id = sender.tab && sender.tab.id;
   if (id && bgTabs[id]) { delete bgTabs[id]; setTimeout(() => chrome.tabs.remove(id).catch(() => {}), 3000); }
 });
 async function poCheck(force) {
   try {
-    const r = await fetch(APP + "/api/youtube/ext/po-need" + (force ? "?force=1" : ""), { headers: H() });
+    const r = await fetch(API_BASE + "/api/youtube/ext/po-need" + (force ? "?force=1" : ""), { headers: H() });
     if (!r.ok) return;
     for (const url of (await r.json()).open || []) {
       const t = await chrome.tabs.create({ url, active: false });
@@ -103,10 +104,15 @@ def _h(t: str) -> str:
 
 
 @router.get("/extension.zip")
-async def extension(app: str = Query(..., pattern=r"^https://[A-Za-z0-9.\-]+(:\d+)?$"), u: dict = Depends(get_current_user)):
+async def extension(request: Request, app: str = Query(..., pattern=r"^https://[A-Za-z0-9.\-]+(:\d+)?$"),
+                    api: str = Query(None, pattern=r"^https://[A-Za-z0-9.\-]+(:\d+)?$"), u: dict = Depends(get_current_user)):
     trusted = {origin.strip().rstrip("/") for origin in os.environ["CORS_ORIGINS"].split(",") if origin.strip() != "*"}
     if app not in trusted:
         raise HTTPException(400, "Адрес приложения не входит в доверенные CORS_ORIGINS — помощник не создан")
+    # The helper must post to the backend itself: on Railway the app origin serves only the site (its /api/* answers index.html),
+    # so a helper built with the app origin never delivered cookies or SSIDs.
+    import ssid_refresh
+    api = ssid_refresh.check_api(request, api) if api else app
     token = secrets.token_urlsafe(32)
     await update_settings(u["user_id"], {"yt_ext_token_hash": _h(token), "yt_ext_issued": iso()})
     buf = io.BytesIO()
@@ -114,12 +120,12 @@ async def extension(app: str = Query(..., pattern=r"^https://[A-Za-z0-9.\-]+(:\d
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("signal-hub-yt/manifest.json", json.dumps({**MANIFEST,
             "content_scripts": MANIFEST["content_scripts"] + [{"matches": [f"{app}/*"], "js": ["app_bridge.js"], "run_at": "document_start"}],
-            "host_permissions": ["https://*.youtube.com/*", "https://*.google.com/*", *PO_SITES, f"{app}/*"]}, ensure_ascii=False, indent=1))
+            "host_permissions": ["https://*.youtube.com/*", "https://*.google.com/*", *PO_SITES, *sorted({f"{app}/*", f"{api}/*"})]}, ensure_ascii=False, indent=1))
         z.writestr("signal-hub-yt/background.js", BACKGROUND + WORKER)
         z.writestr("signal-hub-yt/app_bridge.js", BRIDGE)
         z.writestr("signal-hub-yt/po_hook.js", PO_HOOK)
         z.writestr("signal-hub-yt/po_relay.js", PO_RELAY)
-        z.writestr("signal-hub-yt/config.js", f"const APP = {json.dumps(app)};\nconst TOKEN = {json.dumps(token)};\n")
+        z.writestr("signal-hub-yt/config.js", f"const APP = {json.dumps(app)};\nconst API = {json.dumps(api)};\nconst TOKEN = {json.dumps(token)};\n")
     return Response(buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="signal-hub-yt.zip"'})
 
 
@@ -231,42 +237,13 @@ class SsidIn(BaseModel):
 
 @router.post("/po-ssid")
 async def po_ssid(body: SsidIn, x_ext_token: str = Header(None)):
-    """Fresh SSID from the PO site: updates the main account of that type (same PO uid or none stored yet) and extra accounts with that uid."""
-    import poaccounts
-    import watch
-    from hub import po_for
+    """Fresh SSID from the PO site: refreshes the main account of that type and extra accounts with the same PO uid, only after
+    the broker accepted it on a separate connection (ssid_refresh); the old SSID stays on failure, the active account never changes."""
+    import ssid_refresh
     uid = await _uid(x_ext_token)
-    from po_client import fix_ssid
-    try:
-        ssid = fix_ssid(body.ssid[:5000])
-    except ValueError:
+    out = await ssid_refresh.submit(uid, body.ssid[:5000], "extension")
+    if out["status"] == "invalid" and not out.get("account"):
         return {"ok": False, "ignored": "not a trading-socket auth frame"}
-    info = parse_auth(ssid)
-    kind = "demo" if info["demo"] else "real"
-    s = await get_settings(uid)
-    done = []
-    main_uid = s.get(f"po_uid_{kind}") or auth_uid(s.get(f"po_ssid_{kind}"))
-    if main_uid and main_uid == info["uid"]:
-        if s.get(f"po_ssid_{kind}") != ssid:
-            fields = {f"po_ssid_{kind}": ssid, f"po_uid_{kind}": info["uid"]}
-            fields.update(watch.on_ssid_saved(s, fields))
-            await update_settings(uid, fields)
-            if s.get("po_account") == kind:
-                po = po_for(uid)
-                po.error = None
-                __import__("asyncio").create_task(po.connect(ssid, kind))
-        done.append(f"основной {kind.upper()}")
-    accs, changed = s.get("po_accounts", []), False
-    for a in accs:
-        a_uid = a.get("po_uid") or auth_uid(a.get("ssid"))
-        if a["account"] == kind and a_uid and a_uid == info["uid"]:
-            if a.get("ssid") != ssid:
-                a.update({"ssid": ssid, "po_uid": info["uid"], "ssid_at": iso()})
-                changed = True
-                await poaccounts.mgr(uid, a["id"]).disconnect()
-                __import__("asyncio").create_task(poaccounts.connected(uid, a))
-            done.append(a["name"])
-    if changed:
-        await update_settings(uid, {"po_accounts": accs})
-    await update_settings(uid, {"po_ext_ssid_at": iso(), "po_ext_ssid_info": f"{kind.upper()} · PO uid {info['uid']} → {', '.join(done) or 'не подошёл ни один счёт'}"})
-    return {"ok": True, "updated": done, "account": kind, "po_uid": info["uid"]}
+    await update_settings(uid, {"po_ext_ssid_at": iso(), "po_ext_ssid_info": out["info"]})
+    return {"ok": out["status"] in ("validating", "same"), "status": out["status"], "updated": out["updated"] if out["status"] in ("validating", "same") else [],
+            "account": out.get("account"), "po_uid": out.get("po_uid")}

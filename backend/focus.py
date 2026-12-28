@@ -65,6 +65,13 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("trader_match не подключён")
 
+try:
+    import ssid_refresh
+    router.routes.extend(ssid_refresh.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("ssid_refresh не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)

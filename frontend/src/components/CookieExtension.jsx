@@ -12,7 +12,7 @@ export function CookieExtension() {
   const load = () => api.get("/youtube/ext/status").then((r) => setSt(r.data)).catch(() => {});
   useEffect(() => { load(); const i = setInterval(load, 30000); return () => clearInterval(i); }, []);
   const download = async () => {
-    const r = await call(() => api.get("/youtube/ext/extension.zip", { params: { app: window.location.origin }, responseType: "blob" }), "Расширение скачано — установите его по инструкции");
+    const r = await call(() => api.get("/youtube/ext/extension.zip", { params: { app: window.location.origin, api: (process.env.REACT_APP_BACKEND_URL || window.location.origin).replace(/\/$/, "") }, responseType: "blob" }), "Расширение скачано — установите его по инструкции");
     if (!r) return;
     const url = URL.createObjectURL(r);
     const a = document.createElement("a");

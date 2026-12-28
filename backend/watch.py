@@ -10,6 +10,7 @@ from db import db, get_settings, iso, now, update_settings
 from engine import send_tg
 from hub import po_for, tg_for
 from po_client import PocketManager
+import ssid_refresh
 
 log = logging.getLogger("watch")
 ACCS = ("demo", "real")
@@ -35,8 +36,14 @@ def ssid_view(s: dict) -> dict:
         life = round(median(lives), 1) if lives else None
         left = round(life - age, 1) if life is not None and age is not None else None
         level = "bad" if m.get("fails", 0) >= 1 else "soon" if left is not None and left < 12 else "ok"
+        live = ssid_refresh.view(s).get(acc) or {}
+        if live.get("state") == "stale":
+            level = "bad"
+        elif live.get("state") == "alive" and level == "soon" and live.get("ok_ago_h") is not None and live["ok_ago_h"] < 1:
+            level = "ok"
         out[acc] = {"age_h": age, "life_h": life, "left_h": left, "samples": len(lives), "checked_at": m.get("checked_at"),
-                    "fails": m.get("fails", 0), "error": m.get("error"), "level": level}
+                    "fails": m.get("fails", 0), "error": m.get("error") or (live.get("reason") if live.get("state") == "stale" else None),
+                    "level": level, **live}
     return out
 
 
@@ -275,4 +282,9 @@ async def watch_loop() -> None:
             await tick()
         except Exception as e:
             log.warning("watch loop: %s", e)
+        try:
+            # SSID health for every user with a saved SSID — also while a channel focus is on (tick() skips those users)
+            await ssid_refresh.health_all()
+        except Exception as e:
+            log.warning("ssid health loop: %s", e)
         await asyncio.sleep(60)
