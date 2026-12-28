@@ -1261,6 +1261,23 @@ async def _prewarm(po, at: float) -> None:
         pass
 
 
+BACKUP_GRACE = 0.25  # the backup quote may land this long after the decision moment; the entry still goes out before the close
+
+
+def po_state(po) -> str:
+    if not po.connected:
+        return "не подключён"
+    return "подключён" if getattr(po, "responsive", lambda: True)() else "подключён, но не отвечает (котировки и ставки зависают)"
+
+
+async def _market_quote(asset: str):
+    try:
+        return await prices.market_price(asset)
+    except Exception as e:
+        log.info("backup quote %s: %s", asset, type(e).__name__)
+        return None, None
+
+
 async def _price_until(po, po_asset: str, until: float):
     """Newest PO tick price obtained before `until` (None when PO gives nothing in time)."""
     last = None
@@ -1479,7 +1496,10 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         # The branch is decided DECIDE s before the close, the entry is sent ENTRY_BEFORE_CLOSE_S before it without waiting
         until = t_ts - DECIDE
         await asyncio.sleep(max(0, until - CLOSE_READ - time.time()))
+        # the same quote source the virtual account settles on, fetched in parallel: a silent PO stream must not cost the decision
+        backup = asyncio.ensure_future(_market_quote(sess["asset"]))
         cur = await _price_until(po, po_asset, until)
+        cur_src = "pocket" if cur is not None else None
         op = None
         if opening:
             try:
@@ -1498,15 +1518,18 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             op = sess.get("last_open_price")
         if cur is None:
             try:
-                cur, _ = await asyncio.wait_for(prices.get_price(po, po_asset, sess["asset"]), 0.3)
+                cur, cur_src = await asyncio.wait_for(asyncio.shield(backup), max(0.05, until + BACKUP_GRACE - time.time()))
             except Exception:
-                cur = None
+                cur, cur_src = None, None
+        if not backup.done():
+            backup.cancel()
         if cur is not None:
             # the price at this boundary = the open of the trader's next entry: if we skip it, the next decision still has its entry price
-            asyncio.create_task(db.channel_sessions.update_one(key, {"$set": {f"bpx.{day}{plan_t.replace(':', '')}": cur}}))
+            # (Motor returns a Future, not a coroutine: ensure_future, never create_task — create_task raised and killed every overlap)
+            asyncio.ensure_future(db.channel_sessions.update_one(key, {"$set": {f"bpx.{day}{plan_t.replace(':', '')}": cur}}))
         if op is None or cur is None:
             why = (f"цена входа {'есть' if op is not None else 'нет'}, текущая цена {'есть' if cur is not None else 'нет'}, "
-                   f"Pocket Option {'подключён' if po.connected else 'не подключён'}")
+                   f"Pocket Option {po_state(po)}")
             log.warning("plan entry %s skipped, no price at the decision: %s", sig["id"], why)
             await set_signal(sig["id"], status="skipped", decide={"open": op, "price": cur, "branch": None, "at": iso(), "why": why},
                              note=f"Нет цены в момент решения (за {DECIDE:g} с до закрытия свечи) — результат прошлого входа неизвестен, "
@@ -1515,7 +1538,7 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         color = candle_color(op, cur)
         won = entry_won(trader_dir, color)
         dec = {"open": op, "price": cur, "trader_dir": trader_dir, "color": color, "branch": "win" if won else "loss", "basis": basis, "at": iso(),
-               **({"scale_mismatch": scale} if scale else {})}
+               "price_source": cur_src, **({"scale_mismatch": scale} if scale else {})}
         if color == "doji":
             log.info("plan entry %s: doji (entry %s = price %s) — previous entry counted as not won", sig["id"], op, cur)
             dec["doji"] = True
@@ -1523,6 +1546,8 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             asyncio.create_task(record_result_read(uid, ref_sid, {"price": cur, "open": op, "direction": trader_dir, "color": color, "won": won, "at": iso(),
                                                                    "plan_signal_id": sig["id"]}))
         res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'в минус'}"
+        if cur_src != "pocket":
+            res_txt += f" (Pocket Option не дал котировку — цена {cur_src})"
         cur_s = await db.channel_sessions.find_one(key, {"_id": 0})
         if fut.done():
             return  # cancelled by close_series (pair change / session end), the reason is already on the row

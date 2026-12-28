@@ -21,13 +21,13 @@ ENTRYW = r"(?:вход(?:им|ить)?\s+(?:в\s+|на\s+)?)?"
 IF = r"(?:если|в\s+случае,?\s+если|в\s+случае,?\s+когда)\s+"
 OVW = r"(?:перекрыти(?:ем|е|я|й)(?:\s+и)?|перекрываем|догон)"
 WIN = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))" + SEP + PREP + TIMEG
-                 + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?" + TAIL, re.I)
+                 + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?|откро(?:ем|ю)\s+)?" + ENTRYW + DIRW + r"(?:\s+ещ[её]\s+раз)?" + TAIL, re.I)
 # «если зайдёт — ещё раз / повторим» without a direction word = the same direction as the current entry
 WIN_SAME = re.compile(r"(?:" + IF + SUBJ + GOOD + r"|в\s+случае\s+(?:захода|плюса|выигрыша|успеха))" + SEP + PREP + TIMEG
                       + r"\s*(?:ещ[её]\s+раз|повтор\w*)" + TAIL + r"(?![^,.;]*?" + DIRW + r")", re.I)
 # «если не зайдёт, в 10:48 перекрытие покупка» and «если не зайдёт, перекрытие в 10:48 покупка»
 LOSS = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))" + SEP
-                  + r"(?P<ov1>" + OVW + r"\s+)?" + PREP + TIMEG + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?)?" + ENTRYW + r"(?P<ov2>" + OVW + r"\s+)?" + DIRW + TAIL, re.I)
+                  + r"(?P<ov1>" + OVW + r"\s+)?" + PREP + TIMEG + r"\s*(?:(?:ещ[её]\s+раз|снова)\s+)?(?:(?:будем|буду)\s+(?:открывать\s+)?|откро(?:ем|ю)\s+)?" + ENTRYW + r"(?P<ov2>" + OVW + r"\s+)?" + DIRW + TAIL, re.I)
 # Branch announced without a direction («если не зайдёт — перекрытие»): the bot must not invent one
 LOSS_NODIR = re.compile(r"(?:" + IF + SUBJ + r"не\s+" + GOOD + r"|в\s+случае\s+(?:минуса|проигрыша|неудачи|не\s*захода))" + SEP
                         + r"(?:" + PREP + TIMEG + r"\s*)?" + OVW, re.I)
