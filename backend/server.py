@@ -1171,9 +1171,12 @@ async def autostart():
             if ssid:
                 with suppress(Exception):
                     await po_for(uid).connect(ssid, s["po_account"])
-        if s.get("po_dual") and s.get("po_ssid_real"):
+        if (s.get("po_dual") or s.get("mirror_virtual")) and s.get("po_ssid_real"):
             import recon
-            await recon.real_feed(uid, force=True)
+            if s.get("po_dual"):
+                await recon.real_feed(uid, force=True)
+            else:
+                asyncio.create_task(recon.real_feed(uid))  # quote-only feed; DEMO remains the betting account
 
 
 @app.on_event("startup")

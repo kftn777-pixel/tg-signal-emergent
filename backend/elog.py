@@ -120,7 +120,7 @@ async def _real_quote_check(uid: str, s: dict) -> dict:
     """Quote-only REAL mirror is healthy only while frames arrive; cached balance is not evidence."""
     import recon
     pm = recon._real.get(uid)
-    if not s.get("po_dual") or not s.get("po_ssid_real"):
+    if not (s.get("po_dual") or s.get("mirror_virtual")) or not s.get("po_ssid_real"):
         return {"key": "real_quote", "ok": True, "title": "SSID REAL устарел", "detail": "зеркало не настроено", "fix": None}
     if not pm or not pm.connected:
         detail = pm.error if pm and pm.error else "нет соединения REAL для котировок"
@@ -136,7 +136,7 @@ async def _real_quote_check(uid: str, s: dict) -> dict:
 async def diagnose(uid: str) -> dict:
     from db import get_settings
     s = await get_settings(uid)
-    checks = [await _tg_check(uid, s), await _po_check(uid, s)]
+    checks = [await _tg_check(uid, s), await _po_check(uid, s), await _real_quote_check(uid, s)]
     since = _now() - timedelta(hours=24)
     groups = {}
     async for e in db.events.find({"user_id": uid, "level": "error", "at": {"$gte": since}}, {"_id": 0}):
@@ -176,6 +176,20 @@ async def heal(uid: str, action: str) -> str:
     raise RuntimeError("Неизвестное действие")
 
 
+async def _warm_real_quotes(uid: str, s: dict) -> None:
+    """Connect the independent quote-only mirror even when dual betting mode is off."""
+    if not s.get("po_ssid_real") or not (s.get("po_dual") or s.get("mirror_virtual")):
+        return
+    import recon
+    pm = recon._real.get(uid)
+    if pm and (pm.connected or pm.connecting):
+        return
+    try:
+        await recon.real_feed(uid)
+    except Exception as e:
+        log.warning("REAL quote feed %s: %s", uid, type(e).__name__)
+
+
 async def doctor_loop() -> None:
     """Every 2 min: reconnect what silently dropped (Telegram with a live session, Pocket Option with auto-trade)."""
     await asyncio.sleep(90)
@@ -184,6 +198,8 @@ async def doctor_loop() -> None:
             async for s in db.settings.find({}):
                 uid = s["_id"]
                 import watch
+                if s.get("mirror_virtual") and not s.get("po_dual"):
+                    asyncio.create_task(_warm_real_quotes(uid, s))
                 for chk in (await _tg_check(uid, s), await _po_check(uid, s), await _real_quote_check(uid, s)):
                     if chk["ok"]:
                         if chk["key"] != "real_quote":
