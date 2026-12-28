@@ -1,0 +1,26 @@
+name: apply-ssid-refresh
+on:
+  push:
+    branches: [feat/ssid-auto-refresh]
+    paths: ['.github/workflows/apply-ssid-refresh.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/ssid-auto-refresh
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/a854dcbb7b44467599599a78c2ecd814_ssid_refresh.tgz
+          SHA: 94f3693c75bce7952d2211cfb937d858d01535be53fdecdce9356a0d46e09150
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-ssid-refresh.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Pocket Option SSID auto refresh: validated hot reload, push endpoint + userscript, Chrome helper posts to the backend, SSID health with 6 h alerts'
+          git push origin HEAD:feat/ssid-auto-refresh
