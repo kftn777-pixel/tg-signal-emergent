@@ -120,8 +120,30 @@ async def live_price(uid: str, po_asset: str):
     return None, None
 
 
-async def real_live_price(uid: str, po_asset: str):
-    """Live quote strictly from a connected REAL Pocket Option account."""
+async def demo_live_price(uid: str, po_asset: str, max_age_s: float = 3, at: float | None = None):
+    """Fresh DEMO tick only; a connected REAL socket is never the primary plan quote."""
+    return await _account_tick(uid, po_asset, "demo", max_age_s, at)
+
+
+async def _account_tick(uid: str, po_asset: str, account: str, max_age_s: float, at: float | None):
+    for m in po_all(uid):
+        if m.account != account or not getattr(m, "responsive", lambda: True)():
+            continue
+        try:
+            ticks = await m.client.ticks(po_asset, 15)
+            if ticks and at is not None and 0 <= at - float(ticks[-1][0]) <= max_age_s:
+                return float(ticks[-1][1]), _src(m)
+            if ticks and at is None and 0 <= time.time() - float(ticks[-1][0]) <= max_age_s:
+                return float(ticks[-1][1]), _src(m)
+        except Exception as e:
+            log.info("%s tick %s: %s", account, po_asset, e)
+    return None, None
+
+
+async def real_live_price(uid: str, po_asset: str, max_age_s: float | None = None, at: float | None = None):
+    """Live quote strictly from REAL; decision/entry callers may require a recent tick."""
+    if max_age_s is not None:
+        return await _account_tick(uid, po_asset, "real", max_age_s, at)
     for m in po_all(uid):
         if m.account != "real":
             continue
