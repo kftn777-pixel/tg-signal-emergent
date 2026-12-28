@@ -1,0 +1,26 @@
+name: apply-overlaps-1228
+on:
+  push:
+    branches: [fix/goodtrade-overlaps-1228]
+    paths: ['.github/workflows/apply-overlaps-1228.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/goodtrade-overlaps-1228
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/d2b454d0c6db48d49faa58ba2c4ebce5_overlaps_1228.tgz
+          SHA: 12c458f50fd6885e8b349ec43e4c84239aebe505512daa41a80c39d118e8e11f
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-overlaps-1228.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Goodtrade 28.12: overlaps were never placed (Motor Future in create_task), backup quote when the PO stream is silent, stalled PO connection self-heal, «откроем продажу» branch'
+          git push origin HEAD:fix/goodtrade-overlaps-1228
