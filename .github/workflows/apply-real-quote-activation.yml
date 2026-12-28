@@ -1,0 +1,28 @@
+name: apply-real-quote-activation
+on:
+  push:
+    branches: [fix/quotes-real-feed-activate]
+    paths: ['.github/workflows/apply-real-quote-activation.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/quotes-real-feed-activate
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/c77fa70a286c4a218ebcad87191586ff_real-quote-activation-files.tgz
+          SHA: 45d1096af66c6352476746a0f9b550b52f59993917f72aef325b8e1fee64de1e
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/quotes-real-activation.tgz
+          echo "$SHA  /tmp/quotes-real-activation.tgz" | sha256sum -c -
+          tar -xzf /tmp/quotes-real-activation.tgz -C .
+          git rm -q .github/workflows/apply-real-quote-activation.yml
+          git add backend/elog.py backend/server.py backend/tests/test_plan_real_quote_fallback.py
+          git diff --cached --check
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Activate quote-only REAL mirror for virtual mirroring'
+          git push origin HEAD:fix/quotes-real-feed-activate
