@@ -16,6 +16,7 @@ from test_goodtrade_session_chain import CH_ID, MSK, UID, seed, sim  # noqa: F40
 import test_goodtrade_first_entry as tgfe  # noqa: E402
 from test_goodtrade_overlaps_1228 import MOVES_1228, SESSION_1228  # noqa: E402
 import chart_trade  # noqa: E402
+import focus  # noqa: E402,F401  (production hook order: chart_trade, …, virtual_channel outermost)
 import db as dbmod  # noqa: E402
 import engine  # noqa: E402
 import mirror_virtual  # noqa: E402
@@ -36,11 +37,8 @@ def installed(monkeypatch):
     for mod, name in ((engine, "process_signal"), (engine, "run_real"), (engine, "place_any"), (mirror_virtual, "virtual_only"),
                       (chart_trade, "applies")):
         monkeypatch.setattr(mod, name, getattr(mod, name))
-    # the module objects imported above (another test may later swap sys.modules["engine"] for a stub)
-    if not getattr(engine.run_real, "chart_trade", False):
-        engine.run_real = chart_trade.wrap_run_real(engine.run_real)
-    if not getattr(engine.place_any, "chart_trade", False):
-        engine.place_any = chart_trade.wrap_place_any(engine.place_any)
+    # focus.py (imported by the harness) already installed chart_trade, twin_alex and virtual_channel into this engine module;
+    # install_into is idempotent and uses the module objects imported above (a later test may stub sys.modules["engine"])
     virtual_channel.install_into(engine, None, mirror_virtual, chart_trade)
 
 
