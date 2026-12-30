@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { ListOrdered } from "lucide-react";
 import { fmt, fmtTime, STRATEGY_LABELS } from "@/lib/api";
 import { Panel, DirBadge, ResultBadge, CandleMark } from "@/components/kit";
+import { seriesLine } from "@/lib/seriesStats.mjs";
 
 const TABS = [["", "Все"], ["pocket", "Pocket Option"], ["virtual", "Виртуальные"]];
 
@@ -15,8 +16,15 @@ function strategyName(strategy) {
   return STRATEGY_LABELS[strategy] || strategy || "Без стратегии";
 }
 
+function decisionNote(t) {
+  if (!t.decision_source) return "";
+  return `решение: ${t.decision_result === "win" ? "зайдёт" : "не зайдёт"} по ${t.decision_source} ${t.decision_price}`;
+}
+
 function Row({ t }) {
   const pos = (t.profit || 0) >= 0;
+  const dn = decisionNote(t);
+  const leg = t.series_leg != null ? (t.series_leg ? `серия: перекрытие ${t.series_leg}` : "серия: вход") : "";
   return (
     <tr data-testid={`trade-row-${t.id}`} className="border-b border-zinc-800 hover:bg-zinc-900 font-mono tabular-nums text-xs">
       <td className="px-3 py-2 text-zinc-400">{fmtTime(t.opened_at)}</td>
@@ -35,7 +43,7 @@ function Row({ t }) {
       <td className={`px-3 py-2 text-right ${t.profit == null ? "text-zinc-500" : pos ? "text-[#00E676]" : "text-[#FF3B30]"}`}>
         {t.profit == null ? "—" : `${pos ? "+" : ""}${fmt(t.profit)}`}
       </td>
-      <td className="px-3 py-2 text-[10px] text-zinc-500 max-w-[220px] truncate" title={t.error || [t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `коррекция виртуального входа ${t.entry_correction_applied}с (${t.open_price_source || "источник не указан"})`, t.entry_delay_applied != null && `задержка PO ${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%: ${t.payout_source}`].filter(Boolean).join(" · ")}>{t.error || [t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `корр. ${t.entry_correction_applied}с`, t.entry_delay_applied != null && `PO +${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%`].filter(Boolean).join(" · ")}</td>
+      <td className="px-3 py-2 text-[10px] text-zinc-500 max-w-[220px] truncate" title={t.error || [dn, leg, t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `коррекция виртуального входа ${t.entry_correction_applied}с (${t.open_price_source || "источник не указан"})`, t.entry_delay_applied != null && `задержка PO ${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%: ${t.payout_source}`].filter(Boolean).join(" · ")}>{t.error || [dn, t.price_source && `цена: ${t.price_source}`, t.entry_correction_applied != null && `корр. ${t.entry_correction_applied}с`, t.entry_delay_applied != null && `PO +${t.entry_delay_applied}с`, t.payout_source && `выплата ${t.payout}%`].filter(Boolean).join(" · ")}</td>
     </tr>
   );
 }
@@ -55,11 +63,12 @@ function TradeSummary({ rows }) {
   );
 }
 
-export default function TradesTable({ trades, stats }) {
+export default function TradesTable({ trades, stats, lostLimit, seriesCap }) {
   const [tab, setTab] = useState("");
   const [strategy, setStrategy] = useState("");
   const strategies = useMemo(() => [...new Set(trades.map((t) => t.strategy).filter(Boolean))].sort((a, b) => strategyName(a).localeCompare(strategyName(b), "ru")), [trades]);
   const rows = trades.filter((t) => (!tab || t.kind === tab) && (!strategy || t.strategy === strategy));
+  const sLine = useMemo(() => seriesLine(rows, Number(lostLimit) || 0, Number(seriesCap) || 3), [rows, lostLimit, seriesCap]);
   return (
     <Panel
       testId="trades-table"
@@ -83,6 +92,7 @@ export default function TradesTable({ trades, stats }) {
       }
     >
       {stats?.delay?.n > 0 && <div className="mb-2"><DelaySummary d={stats.delay} testId="pocket-delay-summary" /></div>}
+      {sLine && <div data-testid="trades-series-line" className="mb-2 font-mono text-[10px] text-zinc-400 truncate" title={sLine}>{sLine}</div>}
       <div className="-m-3 overflow-x-auto scroll-thin">
         <table className="w-full text-left">
           <thead>

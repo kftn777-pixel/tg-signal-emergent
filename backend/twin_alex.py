@@ -108,7 +108,7 @@ def series_settings(s: dict, rules: dict) -> dict:
     cap = ser.get("max_overlaps")
     mult = ser.get("multiplier")
     return {"max_overlaps": int(cap) if cap is not None else engine.series_cap(base),
-            "multiplier": float(mult) if mult else float(base.get("mg_multiplier") or 2.0),
+            "multiplier": float(mult) if mult else engine.series_multiplier(s, gt),
             "from": "правила двойника" if (cap is not None or mult) else ("канал Goodtrade" if gt else "настройки бота")}
 
 
@@ -305,10 +305,14 @@ async def stop_reason(uid: str, s: dict, rules: dict, sess: dict) -> str | None:
         return f"лимит входов сессии ({int(ses.get('max_entries') or 6)})"
     if time.time() >= sess.get("ends_at", 0):
         return f"окно сессии {int(ses.get('window_min') or 30)} мин закончилось"
+    import series_streak
     n = ses.get("stop_series_losses")
-    n = int(s.get("max_loss_streak") or 0) if n is None else int(n)
+    if n is None:
+        # «Макс. N серий подряд» = fully lost series in a row before the stop (shared with Goodtrade); the stricter of it and max_loss_streak
+        n = min([v for v in (series_streak.limit(s), int(s.get("max_loss_streak") or 0)) if v] or [0])
+    n = int(n)
     if n and sess.get("lost_streak", 0) >= n:
-        return f"стоп после {n} проигранных серий подряд"
+        return f"стоп после {n} проигранных серий подряд (стоп: проиграно {sess.get('lost_streak', 0)} серий подряд, лимит «Макс. N серий подряд»)"
     d = await day_stats(uid, s)
     if s.get("max_daily_loss") and d["profit"] <= -float(s["max_daily_loss"]):
         return f"дневной лимит убытка {float(s['max_daily_loss']):g} $ (виртуально двойника {d['profit']:+.2f})"
@@ -344,13 +348,15 @@ def may_start(st: dict, rules: dict, s: dict, close_at: float) -> str | None:
 # ── signal emission ──────────────────────────────────────────────────────────────────────────────────────────────
 
 async def emit(uid: str, ch: dict, pair: str, direction: str, close_at: float, sess: dict, ser: dict, decision: dict | None,
-               overlap: dict | None) -> str:
+               overlap: dict | None, quote: tuple = (None, None)) -> str:
     import engine
     asset, otc = _asset(pair)
     depth = (overlap or {}).get("depth", 0)
+    # quote = the PO price this boundary was decided with: the entry price of this leg (the next decision reads the same feed)
     p = {"is_signal": True, "asset": asset, "otc": otc, "direction": direction, "expiry_seconds": 60, "fixed_expiry": True,
          "po_asset": pair, "session": True, "twin": True, "fire_at": close_at - engine.entry_lead(), "close_at": close_at,
-         "candle_entry": True, **({"overlap": overlap} if overlap else {})}
+         "candle_entry": True, "series_id": ser["id"], **({"overlap": overlap} if overlap else {}),
+         **({"stream_open": quote[0], "stream_open_source": quote[1]} if quote[0] is not None else {})}
     hm = datetime.fromtimestamp(close_at, ZoneInfo("UTC")).strftime("%H:%M")
     if overlap:
         note = f"Двойник: перекрытие №{depth} {DIR_RU[direction]} на том же уровне — прошлый вход не выиграл (×{overlap['multiplier']:g})"
@@ -371,8 +377,8 @@ async def emit(uid: str, ch: dict, pair: str, direction: str, close_at: float, s
 
 async def leg_open_price(uid: str, sig_id: str) -> tuple:
     t = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "shadow": {"$ne": True}, "open_price": {"$ne": None}},
-                                 {"_id": 0, "open_price": 1, "price_source": 1}, sort=[("strategy", 1)])
-    return (t["open_price"], t.get("price_source")) if t else (None, None)
+                                 {"_id": 0, "open_price": 1, "price_source": 1, "open_price_source": 1}, sort=[("strategy", 1)])
+    return (t["open_price"], t.get("open_price_source") or t.get("price_source")) if t else (None, None)
 
 
 async def finish_series(uid: str, sess: dict, ser: dict, result: str, why: str, close_at: float, rules: dict) -> dict:
@@ -386,6 +392,11 @@ async def finish_series(uid: str, sess: dict, ser: dict, result: str, why: str, 
     elif result == "loss":
         sess["lost"] = sess.get("lost", 0) + 1
         sess["lost_streak"] = sess.get("lost_streak", 0) + 1
+    import series_streak
+    if result == "win":
+        await series_streak.won(uid, TWIN_ID, sess["id"], ser["id"])
+    elif result == "loss":
+        await series_streak.lost(uid, TWIN_ID, sess["id"], await get_settings(uid), ser["id"], TITLE)
     rid = ser.get("rule_id")
     sess.setdefault("rules", {})[rid] = sess["rules"].get(rid, 0) + 1
     await db.twin_series.insert_one({"user_id": uid, "session_id": sess["id"], "series_id": ser["id"], "pair": ser["pair"], "direction": ser["direction"],
@@ -471,11 +482,18 @@ async def minute(uid: str, close_at: float) -> None:
         if not cs:
             await finish_series(uid, sess, ser, "aborted", "котировки PO устарели — результат входа не определить, перекрытие не открываю (двойник не торгует)", close_at, rules)
             return
-        op, _ = await leg_open_price(uid, ser["last_signal_id"])
+        op, op_src = await leg_open_price(uid, ser["last_signal_id"])
         if op is None:
             await finish_series(uid, sess, ser, "aborted", "нет цены входа виртуальной сделки — серия остановлена", close_at, rules)
             return
+        if not engine.po_family(op_src):
+            # 30.12 18:53: the leg went in at a Yahoo price and the PO close read it as lost → an overlap after a WIN
+            await finish_series(uid, sess, ser, "aborted", f"цена входа из {op_src}, а не Pocket Option — результат не определить, перекрытие не открываю", close_at, rules)
+            return
         res = engine.outcome(ser["direction"], op, cs[-1]["c"])
+        # the leg settles with exactly this price and result (virtual accounts and REAL-сверка): WIN → series over, never an overlap
+        engine.register_decision(ser["last_signal_id"], cs[-1]["c"], src, op, ser["direction"], res == "win",
+                                 "doji" if res == "draw" else "green", "twin")
         if res == "win":
             await finish_series(uid, sess, ser, "win", "выиграл" + (" с первого раза" if not ser.get("depth") else f" на перекрытии {ser['depth']}"), close_at, rules)
             return
@@ -492,7 +510,7 @@ async def minute(uid: str, close_at: float) -> None:
             direction = d["direction"] if d else direction
         depth = ser.get("depth", 0) + 1
         sig_id = await emit(uid, ch, ser["pair"], direction, close_at, sess, ser, None,
-                            {"prev_signal_id": ser["last_signal_id"], "multiplier": sset["multiplier"], "depth": depth})
+                            {"prev_signal_id": ser["last_signal_id"], "multiplier": sset["multiplier"], "depth": depth}, (cs[-1]["c"], src))
         sess = {**sess, "entries": sess.get("entries", 0) + 1}
         await set_state(uid, session=sess, series={**ser, "depth": depth, "direction": direction, "last_signal_id": sig_id, "leg_t": int(close_at)})
         return
@@ -507,7 +525,7 @@ async def minute(uid: str, close_at: float) -> None:
     p, d = best
     ser = {"id": uuid.uuid4().hex, "pair": p, "direction": d["direction"], "depth": 0, "rule_id": d["rule_id"], "rule": d["rule"],
            "video": d.get("video"), "evidence": d["evidence"], "understood": tl.understood(d), "started_at": iso()}
-    sig_id = await emit(uid, ch, p, d["direction"], close_at, sess, ser, d, None)
+    sig_id = await emit(uid, ch, p, d["direction"], close_at, sess, ser, d, None, (data[p][-1]["c"], src))
     sess = {**sess, "entries": sess.get("entries", 0) + 1}
     await set_state(uid, session=sess, series={**ser, "last_signal_id": sig_id, "leg_t": int(close_at)},
                     last_eval={"at": iso(), "pairs": list(data), "fired": d["rule_id"]})
@@ -657,6 +675,11 @@ async def session_report(uid: str, session_id: str) -> list:
                                         {"$group": {"_id": "$channel", "p": {"$sum": "$profit"}, "n": {"$sum": 1}}}]).to_list(20)
     if others:
         summ.append("Другие источники за это время (виртуально, та же стратегия): " + ", ".join(f"{o['_id']} {o['p']:+.2f} ({o['n']})" for o in others))
+    try:
+        from sessrep import series_section
+        summ += await series_section(uid, [x["id"] for x in legs], [session_id])
+    except Exception as e:  # noqa: BLE001
+        log.warning("twin series section: %s", type(e).__name__)
     tr = await trader_legs(uid, t0, t1, s)
     if tr:
         cmp_ = compare(legs, tr)

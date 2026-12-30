@@ -44,6 +44,7 @@ DEFAULT_SETTINGS = {
     "max_overlaps": 2,
     "plan_series_max_overlaps": 3,
     "first_entry_late_po": False,
+    "allow_non_po_quotes_for_otc": False,
     "notify_pocket": True,
     "notify_virtual": False,
     "auto_disable_wr": 0,
