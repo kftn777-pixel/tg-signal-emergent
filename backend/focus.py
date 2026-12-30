@@ -170,3 +170,10 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("virtual_channel не подключён")
+
+try:
+    import tg_sim
+    router.routes.extend(tg_sim.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("tg_sim не подключён")
