@@ -162,3 +162,11 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("twin_alex не подключён")
+
+try:
+    import virtual_channel
+    virtual_channel.install()
+    router.routes.extend(virtual_channel.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("virtual_channel не подключён")
