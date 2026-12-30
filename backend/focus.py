@@ -155,10 +155,9 @@ except Exception:  # noqa: BLE001
     logging.getLogger("focus").exception("test_session hooks не установлены")
 
 try:
-    import twin_alex
-    twin_alex.install()
-    router.routes.extend(twin_alex.router.routes)
-    router.add_event_handler("startup", twin_alex.start_loop)
+    import virtual_channel
+    virtual_channel.install()
+    router.routes.extend(virtual_channel.router.routes)
 except Exception:  # noqa: BLE001
     import logging
-    logging.getLogger("focus").exception("twin_alex не подключён")
+    logging.getLogger("focus").exception("virtual_channel не подключён")
