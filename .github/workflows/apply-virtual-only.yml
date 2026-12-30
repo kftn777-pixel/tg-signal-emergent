@@ -1,0 +1,27 @@
+name: apply-virtual-only
+on:
+  push:
+    branches: [feat/tg-sim-virtual-only]
+    paths: ['.github/workflows/apply-virtual-only.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/tg-sim-virtual-only
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/39e264a7152345bcb66a5348b2ce09ff_virtual_only.tgz
+          SHA: 86eebdd105cf3e275199a7feed44dd337f403f99a2940b7450ac9541b91b4d03
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-virtual-only.yml
+          git add backend/virtual_channel.py backend/focus.py backend/server.py backend/tests/test_goodtrade_virtual_only.py
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Канал «только виртуально»: ни одной ставки Pocket Option (DEMO/REAL, зеркало, кнопка графика) для тестового канала'
+          git push origin HEAD:feat/tg-sim-virtual-only
