@@ -153,3 +153,12 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("test_session hooks не установлены")
+
+try:
+    import twin_alex
+    twin_alex.install()
+    router.routes.extend(twin_alex.router.routes)
+    router.add_event_handler("startup", twin_alex.start_loop)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("twin_alex не подключён")
