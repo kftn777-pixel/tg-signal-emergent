@@ -1,0 +1,27 @@
+name: apply-virtual-only-2
+on:
+  push:
+    branches: [feat/tg-sim-virtual-only]
+    paths: ['.github/workflows/apply-virtual-only-2.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/tg-sim-virtual-only
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/2039f40e37604cfca99b5757b08acb0a_virtual_only2.tgz
+          SHA: c6b0b96bf9e6160637ab3a275b1e010c4e76dedf74fe568c3153a29acd79dbd3
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-virtual-only-2.yml
+          git add backend/focus.py backend/tests/test_goodtrade_virtual_only.py
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'focus.py: virtual_channel hook after twin_alex (#32), test uses the production hook order'
+          git push origin HEAD:feat/tg-sim-virtual-only
