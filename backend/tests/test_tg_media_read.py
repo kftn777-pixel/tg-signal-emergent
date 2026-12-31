@@ -61,8 +61,8 @@ def api(monkeypatch, tmp_path):
 
         async def download_media(self, m, file):
             calls.append(("download_media", m.id))
-            Path(file).write_bytes(b"x" * 100)
-            return file
+            Path(file + ".oga").write_bytes(b"x" * 100)  # Telethon adds the extension: the returned path is the real one
+            return file + ".oga"
 
         def __getattr__(self, name):  # any write method (send/join/edit) would be recorded and fail the test
             calls.append(("forbidden", name))
@@ -178,3 +178,18 @@ def test_not_connected_and_private_rejected(api):
     assert get(client).status_code == 400
     assert not any(c[0] == "download_media" for c in calls)
     m.client.get_entity = orig
+
+
+def test_failed_job_shows_error_until_retry(api, monkeypatch):
+    client, calls, mod, dbns, sizes = api
+
+    async def boom(path, dur):
+        raise ValueError("whisper down")
+
+    monkeypatch.setattr(mod, "transcribe", boom)
+    get(client)
+    r = wait_done(client, mod)
+    assert r["state"] == "error" and "whisper down" in r["error"]
+    assert get(client).json()["state"] == "error"
+    assert sum(1 for c in calls if c[0] == "download_media") == 1
+    assert get(client, retry="true").json()["state"] == "running"
