@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { api, call } from "@/lib/api";
+import { TwinSession } from "@/components/TwinSession";
 
 const DIR = { call: "⬆ покупка", put: "⬇ продажа" };
 const RES = { win: "✅", loss: "❌", draw: "➖" };
@@ -104,6 +105,7 @@ export function TwinAlex() {
             перекрытия ×{t.series_settings?.multiplier} до {t.series_settings?.max_overlaps} ({t.series_settings?.from}), стратегия и лимиты бота.
             Без живых котировок PO не торгует.
           </p>
+          <TwinSession t={t} onChange={setT} />
           <label className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
             <span>Ставки двойника на PO DEMO {real ? "— запрещено: активен REAL" : t.account ? `(счёт ${t.account})` : "(PO не подключён)"}</span>
             <Switch data-testid="twin-alex-po-demo" checked={!!t.po_demo} disabled={busy || (!t.po_demo && (real || t.account !== "DEMO"))}
