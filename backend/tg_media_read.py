@@ -1,6 +1,8 @@
 """Read-only study of a public channel's media (the trader's lesson videos / voice notes) via the signed-in Telegram session.
 
-GET /api/tg/media?chat=<username>&id=<post>&kind=transcript|frames|frame|audio
+GET /api/tg/media?chat=<username>&id=<post>&kind=transcript|frames|frame|audio|raw
+kind=raw returns bytes [offset, offset+limit) of the original file (offset multiple of 1 MiB, limit ≤ 16 MiB) for
+studying it elsewhere when the server has no ffmpeg; nothing is stored for raw reads.
 The first call for a post starts one background job on the server: the file is downloaded into a temp dir (size/duration
 caps), ffmpeg extracts mono audio (Whisper in ≤10-minute chunks with the app's speech key) and JPEG frames (every `every`
 seconds + scene changes). Only these derived artefacts are kept (db.tg_media_jobs / db.tg_media_blobs) and served back;
@@ -35,7 +37,9 @@ MAX_SCENE_FRAMES = 80
 SCENE = 0.3
 STALE_S = 40 * 60
 RATE_PER_MIN = 30
-KINDS = ("transcript", "frames", "frame", "audio")
+KINDS = ("transcript", "frames", "frame", "audio", "raw")
+RAW_ALIGN = 1024 * 1024
+RAW_MAX = 16 * 1024 * 1024
 PROMPT = ("Обучающее видео трейдера бинарных опционов Pocket Option: ценовые уровни, поддержка, сопротивление, тень свечи, "
           "импульс, коррекция, перекрытие, мартингейл, сессия, OTC, минутная свеча, вход с новой минуты.")
 _running: dict = {}
@@ -72,6 +76,8 @@ async def _run(args: list, timeout: float) -> tuple:
 
 
 async def duration(path: str) -> float:
+    if not shutil.which("ffprobe"):
+        return 0.0
     out, _ = await _run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], 60)
     try:
         return float(out.decode().strip())
@@ -146,6 +152,30 @@ def meta(msg) -> dict:
             "date": msg.date.isoformat() if getattr(msg, "date", None) else None, "text": getattr(msg, "raw_text", None) or ""}
 
 
+def msg_duration(msg):
+    return meta(msg)["duration"]
+
+
+async def raw(tg, chat: str, mid: int, offset: int, limit: int) -> Response:
+    msg = await tg.guarded(lambda: _message(tg, chat, mid))
+    m = meta(msg)
+    check_caps(m)
+    if offset >= m["size"]:
+        raise HTTPException(416, "offset за концом файла")
+    want = min(limit, m["size"] - offset)
+    buf = bytearray()
+
+    async def read():
+        async for chunk in tg.client.iter_download(msg.document, offset=offset, request_size=512 * 1024, chunk_size=512 * 1024):
+            buf.extend(chunk)
+            if len(buf) >= want:
+                break
+
+    await asyncio.wait_for(tg.guarded(read), 300)
+    return Response(content=bytes(buf[:want]), media_type="application/octet-stream",
+                    headers={"X-File-Size": str(m["size"]), "X-Offset": str(offset), "X-Mime": str(m["mime"] or "")})
+
+
 def check_caps(m: dict) -> None:
     if m["size"] > MAX_BYTES:
         raise HTTPException(413, f"Файл {m['size'] // 1048576} МБ больше лимита {MAX_BYTES // 1048576} МБ")
@@ -157,11 +187,13 @@ async def _job(jid: str, tg, msg, every: int) -> None:
     from bson import Binary
     tmp = tempfile.mkdtemp(prefix="tgmedia_")
     try:
+        if not shutil.which("ffmpeg"):
+            raise ValueError("на сервере нет ffmpeg — используйте kind=raw и разбор вне сервера")
         await db.tg_media_jobs.update_one({"_id": jid}, {"$set": {"step": "download"}})
         src = await asyncio.wait_for(tg.guarded(lambda: tg.client.download_media(msg, file=os.path.join(tmp, "src"))), DOWNLOAD_TIMEOUT_S)
         if not src or not os.path.exists(src) or os.path.getsize(src) > MAX_BYTES + 1024:
             raise ValueError("файл не скачан или больше лимита")
-        dur = await duration(src)
+        dur = await duration(src) or float(msg_duration(msg) or 0)
         audio = os.path.join(tmp, "audio.mp3")
         await db.tg_media_jobs.update_one({"_id": jid}, {"$set": {"step": "audio", "probe_duration": dur}})
         await _run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "mp3", audio], 600)
@@ -198,13 +230,25 @@ def public(job: dict) -> dict:
 @router.get("/media")
 async def media(chat: str = Query(..., max_length=33), id: int = Query(..., ge=1, le=2_147_483_647),
                 kind: str = Query("transcript"), n: int = Query(0, ge=0, le=MAX_FRAMES), every: int = Query(7, ge=3, le=30),
-                retry: bool = False, u: dict = Depends(get_current_user)):
+                retry: bool = False, offset: int = Query(0, ge=0), limit: int = Query(RAW_MAX, ge=1, le=RAW_MAX), u: dict = Depends(get_current_user)):
     if not USERNAME.fullmatch(chat):
         raise HTTPException(422, "Укажите публичный username канала")
     if kind not in KINDS:
         raise HTTPException(422, "kind: " + ", ".join(KINDS))
     uid = u["user_id"]
     await _limit(uid)
+    if kind == "raw":
+        if offset % RAW_ALIGN:
+            raise HTTPException(422, "offset кратен 1 МиБ")
+        tg = tg_for(uid)
+        if not tg.authorized:
+            raise HTTPException(400, "Telegram не подключен")
+        try:
+            return await raw(tg, chat, id, offset, limit)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"Не удалось прочитать файл: {type(e).__name__}") from e
     jid = job_id(uid, chat, id, every)
     job = await db.tg_media_jobs.find_one({"_id": jid})
     if kind in ("frame", "audio"):

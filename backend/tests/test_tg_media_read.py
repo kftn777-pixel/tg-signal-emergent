@@ -64,6 +64,12 @@ def api(monkeypatch, tmp_path):
             Path(file + ".oga").write_bytes(b"x" * 100)  # Telethon adds the extension: the returned path is the real one
             return file + ".oga"
 
+        async def iter_download(self, doc, offset=0, request_size=0, chunk_size=0):
+            calls.append(("iter_download", offset))
+            data = bytes(range(256)) * 20000
+            for i in range(offset, len(data), chunk_size):
+                yield data[i:i + chunk_size]
+
         def __getattr__(self, name):  # any write method (send/join/edit) would be recorded and fail the test
             calls.append(("forbidden", name))
             raise AssertionError(name)
@@ -102,6 +108,7 @@ def api(monkeypatch, tmp_path):
         return {"text": "перекрытие только после минуса", "segments": [{"start": 0, "end": 3, "text": "перекрытие"}], "chunks": 1, "chunk_s": 600}
 
     monkeypatch.setattr(mod, "_run", fake_run)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(mod, "transcribe", fake_transcribe)
     app = FastAPI()
     app.include_router(mod.router)
@@ -193,3 +200,23 @@ def test_failed_job_shows_error_until_retry(api, monkeypatch):
     assert get(client).json()["state"] == "error"
     assert sum(1 for c in calls if c[0] == "download_media") == 1
     assert get(client, retry="true").json()["state"] == "running"
+
+
+def test_raw_range_read_only_and_aligned(api):
+    client, calls, mod, dbns, sizes = api
+    sizes["size"] = 256 * 20000
+    assert get(client, kind="raw", offset=5).status_code == 422
+    r = get(client, kind="raw", offset=mod.RAW_ALIGN, limit=1000)
+    assert r.status_code == 200 and len(r.content) == 1000
+    assert r.content == (bytes(range(256)) * 20000)[mod.RAW_ALIGN:mod.RAW_ALIGN + 1000]
+    assert r.headers["x-file-size"] == str(256 * 20000)
+    assert get(client, kind="raw", offset=8 * mod.RAW_ALIGN).status_code == 416
+    assert not any(c[0] == "forbidden" for c in calls) and dbns.tg_media_jobs.docs == {}
+
+
+def test_no_ffmpeg_on_server_reports_error(api, monkeypatch):
+    client, calls, mod, dbns, sizes = api
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    get(client)
+    r = wait_done(client, mod)
+    assert r["state"] == "error" and "kind=raw" in r["error"]
