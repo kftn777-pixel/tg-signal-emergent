@@ -1,0 +1,27 @@
+name: apply-twin-bt
+on:
+  push:
+    branches: [docs/twin-backtest]
+    paths: ['.github/workflows/apply-twin-bt.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: docs/twin-backtest
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/2db7dc19dec34d5783eb056de24ecdb3_twin-bt.tgz
+          SHA: d83c91bc05f9f46c2d4e4c1974db6eb4a2d0c971e34c534e5c436f278c38ef2b
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-twin-bt.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'docs: twin v2 backtest, every minute vs signal, honest conclusion'
+          git push origin HEAD:docs/twin-backtest
