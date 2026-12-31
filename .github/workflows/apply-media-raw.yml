@@ -1,0 +1,27 @@
+name: apply-media-raw
+on:
+  push:
+    branches: [fix/tg-media-raw]
+    paths: ['.github/workflows/apply-media-raw.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/tg-media-raw
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/9575a12cbf734cdf8207c8eed2ce927d_media-raw.tgz
+          SHA: 9198998cdf9294088f3befb9d6e0a189f88ad74818ff409d17c9c5c2bb980255
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-media-raw.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'tg media: kind=raw range read (1 MiB aligned, 16 MiB max) when the server has no ffmpeg'
+          git push origin HEAD:fix/tg-media-raw
