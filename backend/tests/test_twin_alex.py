@@ -207,7 +207,7 @@ def wire(sim, monkeypatch, tape):
 
 async def twin_seed(sim, mult=2.5, enabled=True, **over):
     await seed(sim, mg_multiplier=mult, mirror_virtual=True, chart_trade={"on": True, "accounts": {"main": "demo"}}, **over)
-    await sim.db.settings.update_one({"_id": UID}, {"$set": {"twin_alex": {"enabled": enabled, "pairs": [PAIR]}}})
+    await sim.db.settings.update_one({"_id": UID}, {"$set": {"twin_alex": {"enabled": enabled, "pairs": [PAIR], "every_minute": False}}})
     await tw.ensure_channel(UID)
 
 

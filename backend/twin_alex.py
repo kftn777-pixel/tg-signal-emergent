@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+import twin_learn
 import twin_levels as tl
 from auth import get_current_user
 from db import db, get_settings, iso, now, update_settings
@@ -65,7 +66,8 @@ def _spawn(coro):
 def cfg(s: dict) -> dict:
     d = s.get("twin_alex") or {}
     return {"enabled": d.get("enabled") is True, "po_demo": d.get("po_demo") is True, "po_demo_ok": d.get("po_demo_ok"),
-            "pairs": [p for p in (d.get("pairs") or []) if isinstance(p, str)]}
+            # whitelist (twin_learn.PAIRS by default); an explicit [] is kept = the twin trades nothing
+            "pairs": [p for p in d["pairs"] if isinstance(p, str)] if isinstance(d.get("pairs"), list) else list(twin_learn.PAIRS)}
 
 
 def is_twin(ctx_or_cid) -> bool:
@@ -423,6 +425,8 @@ async def minute(uid: str, close_at: float) -> None:
     c = cfg(s)
     if not c["enabled"]:
         return
+    if twin_minute.settings(s)["every_minute"]:
+        return await twin_minute.minute(uid, close_at, s, c)  # v2: every minute inside a session, nothing outside
     rules = await load_rules(uid)
     st = await get_state(uid)
     sess = st.get("session") or {}
@@ -431,7 +435,9 @@ async def minute(uid: str, close_at: float) -> None:
         why = may_start(st, rules, s, close_at)
         if not why:
             return
-        sess = new_session(close_at, rules, c["pairs"] or await auto_pairs(uid), why)
+        if not c["pairs"]:
+            return
+        sess = new_session(close_at, rules, c["pairs"], why)
         if (rules["session"].get("mode") or "toggle") == "schedule":
             sess["started_hm"] = _local(close_at, s).strftime("%Y%m%d%H:%M")
         await set_state(uid, session=sess, series=None)
@@ -578,7 +584,7 @@ def _pair_key(a) -> str:
 
 
 async def twin_legs(uid: str, q: dict) -> list:
-    sigs = await db.signals.find({"user_id": uid, "channel_id": TWIN_ID, **q}, {"_id": 0}).sort("received_at", 1).to_list(2000)
+    sigs = await db.signals.find({"user_id": uid, "channel_id": TWIN_ID, "twin_feed": {"$exists": False}, **q}, {"_id": 0}).sort("received_at", 1).to_list(2000)
     trades = await db.trades.find({"user_id": uid, "signal_id": {"$in": [x["id"] for x in sigs]}, "shadow": {"$ne": True}}, {"_id": 0}).to_list(10000)
     by = {}
     for t in trades:
@@ -778,6 +784,8 @@ async def run_backtest(uid: str, pairs: list, source: str, pages: int, payout: f
         if cs:
             by_pair[p] = cs
     res = await asyncio.to_thread(tl.backtest, by_pair, rules, payout, sset["multiplier"], sset["max_overlaps"])
+    # v2: sessions «каждую минуту» vs «только по сигналу» on the same candles (twin_learn)
+    res["sessions"] = await asyncio.to_thread(twin_learn.backtest_modes, by_pair, rules, payout, sset["multiplier"], sset["max_overlaps"])
     res.update(pairs=info, source=source, series_settings=sset, at=iso(),
                note="Свечи без теней (только open/close) не дают проверить правила по теням — по ним входов почти не будет." if any(not x.get("with_wicks") for x in info if x.get("candles")) else None)
     return res
@@ -800,7 +808,8 @@ async def status(uid: str) -> dict:
             "account": label, "connected": bool(po and po.connected), "quotes_live": qpo is not None, "quote_source": src,
             "health": st.get("health") or ({"ok": qpo is not None, "note": "котировки PO доступны" if qpo else health_note(uid)}),
             "session": st.get("session"), "series": st.get("series"), "last_eval": st.get("last_eval"),
-            "pairs": c["pairs"] or await auto_pairs(uid), "pairs_auto": not c["pairs"], "series_settings": series_settings(s, rules),
+            "pairs": c["pairs"], "pairs_auto": False, "series_settings": series_settings(s, rules),
+            "minute": {**twin_minute.settings(s, rules), "rules": twin_learn.mcfg(rules)}, "learned": rules.get("learned") or [],
             "strategy": s.get("strategy"), "session_rules": rules["session"],
             "limits": {"max_daily_loss": s.get("max_daily_loss"), "max_loss_streak": s.get("max_loss_streak"), "max_trades_per_day": s.get("max_trades_per_day")},
             "day": await day_stats(uid, s), "virtual_only": not (c["po_demo"] and label == "DEMO")}
@@ -812,6 +821,11 @@ class TwinIn(BaseModel):
     confirm_demo: bool = False
     account: Optional[str] = None
     pairs: Optional[list[str]] = Field(None, max_length=12)
+    every_minute: Optional[bool] = None
+    force_entry: Optional[bool] = None
+    publish_feed: Optional[bool] = None
+    schedule: Optional[list[str]] = Field(None, max_length=48)
+    session_pair: Optional[str] = Field(None, max_length=20)
 
 
 async def set_twin(uid: str, body: TwinIn) -> dict:
@@ -826,6 +840,17 @@ async def set_twin(uid: str, body: TwinIn) -> dict:
             if len(a) >= 6:
                 pairs.append(a + "_otc")
         cur["pairs"] = list(dict.fromkeys(pairs))
+    for k in ("every_minute", "force_entry", "publish_feed"):
+        if getattr(body, k) is not None:
+            cur[k] = bool(getattr(body, k))
+    if body.schedule is not None:
+        bad = [x for x in body.schedule if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", x)]
+        if bad:
+            raise HTTPException(422, "Расписание: время в формате ЧЧ:ММ (МСК), например 09:00")
+        cur["schedule"] = sorted(dict.fromkeys(body.schedule))
+    if body.session_pair is not None:
+        sp = re.sub(r"[^A-Za-z]", "", body.session_pair.replace("_otc", "")).upper()
+        cur["session_pair"] = (sp + "_otc") if len(sp) >= 6 else None
     if body.po_demo is not None:
         if body.po_demo:
             po = po_for(uid)
@@ -930,7 +955,7 @@ async def get_report(u: dict = Depends(get_current_user)):
 async def get_history(u: dict = Depends(get_current_user)):
     uid = u["user_id"]
     s = await get_settings(uid)
-    pairs = cfg(s)["pairs"] or await auto_pairs(uid)
+    pairs = cfg(s)["pairs"]
     return {"pairs": await availability(uid, pairs)}
 
 
@@ -941,7 +966,7 @@ async def get_backtest(source: str = Query("stored", pattern="^(stored|po)$"), p
     background: the first call starts the job, later calls return its result."""
     uid = u["user_id"]
     s = await get_settings(uid)
-    plist = [p.strip() for p in pairs.split(",") if p.strip()] or cfg(s)["pairs"] or await auto_pairs(uid)
+    plist = [p.strip() for p in pairs.split(",") if p.strip()] or cfg(s)["pairs"]
     if source == "stored":
         return await run_backtest(uid, plist, "stored", pages, payout / 100)
     key = (uid, ",".join(plist), pages, payout)
@@ -955,3 +980,8 @@ async def get_backtest(source: str = Query("stored", pattern="^(stored|po)$"), p
     if not job:
         _bt_jobs[key] = _spawn(run_backtest(uid, plist, "po", pages, payout / 100))
     return {"running": True, "pairs": plist, "pages": pages}
+
+
+import twin_minute  # noqa: E402 — v2 routes (session buttons, feed) on the same router
+
+router.routes.extend(twin_minute.router.routes)
