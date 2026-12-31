@@ -19,6 +19,9 @@ os.environ.setdefault("DB_NAME", "entry_correction_test")
 
 
 def load_functions(filename, names, extra=None):
+    if "run_virtual" in names:  # quote-family helpers run_virtual calls since 30.12 (no Yahoo for OTC, decided series settlement)
+        names = set(names) | {"non_po_ok", "is_otc", "po_family", "decided_settlement", "leg_decision"}
+        extra = {"LEG_DECISIONS": {}, "LEG_DECISION_WAIT_S": 0, "NO_PO_OTC": "нет котировок Pocket Option для OTC", **(extra or {})}
     tree = ast.parse((ROOT / filename).read_text())
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     ns = {"datetime": datetime, "timezone": timezone, "asyncio": asyncio, **(extra or {})}
