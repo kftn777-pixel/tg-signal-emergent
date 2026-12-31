@@ -158,9 +158,8 @@ async def _job(jid: str, tg, msg, every: int) -> None:
     tmp = tempfile.mkdtemp(prefix="tgmedia_")
     try:
         await db.tg_media_jobs.update_one({"_id": jid}, {"$set": {"step": "download"}})
-        src = os.path.join(tmp, "src")
-        await asyncio.wait_for(tg.guarded(lambda: tg.client.download_media(msg, file=src)), DOWNLOAD_TIMEOUT_S)
-        if not os.path.exists(src) or os.path.getsize(src) > MAX_BYTES + 1024:
+        src = await asyncio.wait_for(tg.guarded(lambda: tg.client.download_media(msg, file=os.path.join(tmp, "src"))), DOWNLOAD_TIMEOUT_S)
+        if not src or not os.path.exists(src) or os.path.getsize(src) > MAX_BYTES + 1024:
             raise ValueError("файл не скачан или больше лимита")
         dur = await duration(src)
         audio = os.path.join(tmp, "audio.mp3")
@@ -199,7 +198,7 @@ def public(job: dict) -> dict:
 @router.get("/media")
 async def media(chat: str = Query(..., max_length=33), id: int = Query(..., ge=1, le=2_147_483_647),
                 kind: str = Query("transcript"), n: int = Query(0, ge=0, le=MAX_FRAMES), every: int = Query(7, ge=3, le=30),
-                u: dict = Depends(get_current_user)):
+                retry: bool = False, u: dict = Depends(get_current_user)):
     if not USERNAME.fullmatch(chat):
         raise HTTPException(422, "Укажите публичный username канала")
     if kind not in KINDS:
@@ -216,8 +215,8 @@ async def media(chat: str = Query(..., max_length=33), id: int = Query(..., ge=1
             raise HTTPException(404, "Нет такого кадра/аудио (ещё готовится?)")
         return Response(content=bytes(blob["data"]), media_type=blob["mime"])
     stale = job and job.get("state") == "running" and time.time() - float(job.get("started_at") or 0) > STALE_S and jid not in _running
-    if job and job.get("state") in ("done", "running") and not stale:
-        return public(job)
+    if job and not stale and (job.get("state") in ("done", "running") or not retry):
+        return public(job)  # a failed job stays visible with its error until retry=true
     if _running:
         raise HTTPException(429, "Уже идёт разбор другого файла — повторите позже")
     tg = tg_for(uid)
