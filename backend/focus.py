@@ -79,6 +79,13 @@ except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("tg_inspect не подключён")
 
+try:
+    import tg_media_read
+    router.routes.extend(tg_media_read.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("tg_media_read не подключён")
+
 
 async def get(uid: str) -> dict | None:
     c = _cache.get(uid)
