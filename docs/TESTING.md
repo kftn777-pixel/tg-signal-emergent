@@ -1,0 +1,5 @@
+# Backend tests
+
+Install `backend/requirements.txt` and the test helpers `mongomock-motor` and `pytest-anyio`, then run `cd backend && python -m pytest tests -q`. The configured xdist workers are independent processes; use `-n 0` to reproduce a single-worker import-order problem. Some older HTTP integration tests require a running API, a test database and `REACT_APP_BACKEND_URL`; without these they fail during collection, independently of the offline unit tests.
+
+`tests/conftest.py` restores the worker's original `sys.modules` entries and selected mutable module attributes after each test. This protects lazy imports and module-level hooks from stubs left by a previous test. It cannot undo stubs installed *during collection*: never assign to `sys.modules` or mutate imported production modules at file import time. Install stubs inside a function-scoped fixture or test with `monkeypatch.setitem(sys.modules, name, fake)` / `monkeypatch.setattr(module, name, fake)`; use `monkeypatch.context()` when a fake should exist only during a particular import. Create and close event loops per test instead of sharing one loop across pytest-asyncio tests.

@@ -1,7 +1,6 @@
 # Unit tests for the global OTC-volatility stop (otc_stop_block) in engine.py
 import os
 import sys
-import types
 import asyncio
 import pytest
 
@@ -12,99 +11,20 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
 os.environ.setdefault("DB_NAME", "test_vol_stop")
 
-LOOP = asyncio.new_event_loop()
-asyncio.set_event_loop(LOOP)
+@pytest.fixture(autouse=True)
+def test_loop():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    yield
+    loop.close()
+    asyncio.set_event_loop(None)
 
 
 def run(coro):
-    return LOOP.run_until_complete(coro)
+    return asyncio.get_event_loop().run_until_complete(coro)
 
 
-class FakeCol:
-    async def find_one(self, *a, **k):
-        return None
-
-    async def update_one(self, *a, **k):
-        return None
-
-    def find(self, *a, **k):
-        class _Q:
-            def sort(self, *a, **k):
-                return self
-
-            async def to_list(self, n):
-                return []
-        return _Q()
-
-
-class FakeDB:
-    def __getattr__(self, name):
-        return FakeCol()
-
-
-def load_engine():
-    stubs = {}
-    for name in ("emergentintegrations", "emergentintegrations.llm", "emergentintegrations.llm.chat", "BinaryOptionsToolsV2",
-                 "BinaryOptionsToolsV2.pocketoption", "focus", "telethon", "telethon.events", "telethon.tl", "telethon.tl.types",
-                 "telethon.sessions", "telethon.errors", "telethon.utils", "telethon.tl.functions",
-                 "telethon.tl.functions.channels", "apscheduler", "apscheduler.schedulers", "apscheduler.schedulers.asyncio"):
-        stubs[name] = types.ModuleType(name)
-    for err in ("AuthKeyDuplicatedError", "AuthKeyUnregisteredError", "SessionRevokedError", "UserDeactivatedError",
-                "SessionPasswordNeededError", "PhoneCodeInvalidError", "PhoneCodeExpiredError", "PasswordHashInvalidError",
-                "FloodWaitError", "PhoneNumberInvalidError", "ApiIdInvalidError"):
-        setattr(stubs["telethon.errors"], err, type(err, (Exception,), {}))
-    stubs["telethon.utils"].get_peer_id = lambda *a, **k: 0
-    stubs["telethon.tl.functions.channels"].JoinChannelRequest = object
-    stubs["telethon"].events = types.SimpleNamespace(NewMessage=types.SimpleNamespace(), MessageEdited=types.SimpleNamespace())
-    stubs["telethon.sessions"].StringSession = object
-    stubs["telethon"].TelegramClient = object
-    pkg = types.ModuleType("telethon")
-    pkg.__path__ = []
-    pkg.TelegramClient = object
-    pkg.events = stubs["telethon"].events
-    pkg.sessions = stubs["telethon.sessions"]
-    sys.modules["telethon"] = pkg
-    pkgpo = types.ModuleType("BinaryOptionsToolsV2")
-    pkgpo.__path__ = []
-    sys.modules["BinaryOptionsToolsV2"] = pkgpo
-    sys.modules["BinaryOptionsToolsV2.pocketoption"] = stubs["BinaryOptionsToolsV2.pocketoption"]
-
-    class FakeLlmChat:
-        def __init__(self, **k):
-            pass
-
-        def with_model(self, *a, **k):
-            return self
-
-        async def send_message(self, m):
-            return '{"is_signal": false}'
-
-    class FakeUserMessage:
-        def __init__(self, **k):
-            pass
-    stubs["emergentintegrations.llm.chat"].LlmChat = FakeLlmChat
-    stubs["emergentintegrations.llm.chat"].UserMessage = FakeUserMessage
-    for name, mod in stubs.items():
-        sys.modules.setdefault(name, mod)
-    sys.modules["BinaryOptionsToolsV2.pocketoption"].PocketOptionAsync = object
-    try:
-        import db  # noqa
-        return __import__("engine")
-    except Exception:
-        pass
-    fake_db_mod = types.ModuleType("db")
-    fake_db_mod.db = FakeDB()
-    from datetime import datetime, timezone
-    fake_db_mod.now = lambda: datetime.now(timezone.utc)
-    fake_db_mod.iso = lambda d=None: (d or fake_db_mod.now()).isoformat()
-    fake_db_mod.STRATEGIES = ["fixed"]
-    fake_db_mod.get_settings = None
-    fake_db_mod.update_settings = None
-    sys.modules["db"] = fake_db_mod
-    return __import__("engine")
-
-
-engine = load_engine()
+import engine  # noqa: E402
 
 
 def mkctx(vol):
