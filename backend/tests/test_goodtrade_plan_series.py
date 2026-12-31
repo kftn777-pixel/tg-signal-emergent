@@ -156,7 +156,8 @@ def test_three_overlaps_then_reset_to_base_stake(sim):
     moves(sim, m47=-1, m48=-1, m49=-1, m50=-1, m51=1, m52=1)
 
     async def go():
-        await seed(sim, candle_sync=True, **MG)
+        # «Перекрытий подряд» = fully lost series in a row before the stop (since 30.12): 2 lets the next series start after this one
+        await seed(sim, candle_sync=True, **{**MG, "max_overlaps": 2})
         await replay(sim, chain(sim, 4))
         sess = await sim.db.channel_sessions.find_one({"user_id": UID}, {"_id": 0})
         st = await sim.db.settings.find_one({"_id": UID}, {"_id": 0, "max_overlaps": 1, "real_mg_step": 1})
@@ -170,8 +171,8 @@ def test_three_overlaps_then_reset_to_base_stake(sim):
     # the 4th overlap is not taken: the series is over, stated in the row
     assert p["10:51"]["status"] == "skipped" and "3-е перекрытие подряд не зашло: серия сброшена" in p["10:51"]["note"], p["10:51"]
     assert p["10:52"]["status"] == "done" and not p["10:52"]["parsed"].get("overlap") and p["10:52"]["decide"]["basis"] == "trader_candle"
-    # the user's general limit stays as stored (1); the plan series used its own default cap (3)
-    assert st["max_overlaps"] == 1
+    # the user's field stays as stored (2); the series length is the trader's rule (3), not the field
+    assert st["max_overlaps"] == 2
     vm = sorted(virt, key=lambda t: t["opened_at"])
     assert [t["amount"] for t in vm] == [2.0, 4.0, 8.0, 16.0, 2.0] and vm[-1]["mg_step"] == 0
 
@@ -211,8 +212,8 @@ def test_series_cap_zero_persists_through_settings(sim):
     assert s["plan_series_max_overlaps"] == 0 and s["max_overlaps"] == 0 and engine.series_cap(s) == 0
 
 
-def test_real_account_keeps_general_overlap_limit(sim, monkeypatch):
-    """REAL money: overlaps beyond the general «Перекрытий подряд» are not placed; the plan cap is for DEMO/virtual."""
+def test_real_account_series_length_does_not_depend_on_the_field(sim, monkeypatch):
+    """«Перекрытий подряд» (1) counts lost SERIES, not overlaps: REAL also takes overlaps 1-2 of the series; REAL steps keep their rules."""
     import real_shadow
     monkeypatch.setattr(real_shadow, "db", sim.db)
     sim.po.is_demo = False
@@ -225,9 +226,9 @@ def test_real_account_keeps_general_overlap_limit(sim, monkeypatch):
 
     p, virt = asyncio.run(go())
     st = asyncio.run(sim.db.settings.find_one({"_id": UID}, {"_id": 0, "real_mg_step": 1}))
-    assert [x["minute"] for x in bets(sim)] == ["10:47", "10:48"]
-    assert st["real_mg_step"] == 1  # REAL stake steps are not reset by the plan-series rule
-    assert "сверх лимита настроек (1)" in p["10:49"]["note"] and len([t for t in virt if not t.get("shadow")]) == 4
+    assert [x["minute"] for x in bets(sim)] == ["10:47", "10:48", "10:49", "10:50"]
+    assert st["real_mg_step"] == 0  # REAL keeps its own step rule: the 10:50 overlap won → step back to 0
+    assert "сверх лимита" not in (p["10:49"].get("note") or "") and len([t for t in virt if not t.get("shadow")]) == 4
 
 
 # ── 3. Timing and missing prices ───────────────────────────────────────────────────────────────────────────────

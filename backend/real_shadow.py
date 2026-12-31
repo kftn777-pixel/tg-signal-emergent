@@ -46,7 +46,9 @@ async def stake(uid: str, ctx: dict, p: dict, s: dict, acc: dict, engine) -> flo
     if p.get("overlap"):
         return await engine.overlap_amount(uid, p, "virtual", engine.REAL_SHADOW_STRATEGY, acc["balance"]) or 0
     st = effective_strategy(s)
-    return round(min(engine.calc_amount(st, s, acc["balance"], acc["mg_step"]) * ctx["mult"], acc["balance"]), 2)
+    # Goodtrade/twin series leg: the series chain is the stake source — a new trade always at the base stake (step 0)
+    step = 0 if p.get("session") else acc["mg_step"]
+    return round(min(engine.calc_amount(st, s, acc["balance"], step) * ctx["mult"], acc["balance"]), 2)
 
 
 def clamp_correction(v) -> float:
@@ -123,7 +125,8 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
     import engine
     prices, po_for = engine.prices, engine.po_for
     uid = ctx["uid"]
-    corr = await engine.virtual_correction_s(uid, ctx.get("ch"))
+    leg = ctx.get("leg_open") if p.get("session") else None
+    corr = 0.0 if leg else await engine.virtual_correction_s(uid, ctx.get("ch"))
     wait = max(0.0, corr)
     if wait > 0:
         await asyncio.sleep(wait)
@@ -145,10 +148,15 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
         else:
             log.info("нет исторической цены %s на %s — вход по текущей цене", p["po_asset"], int(entry_ts))
     applied = corr if corr >= 0 or entry_shift else 0.0
+    if leg and leg.get("open_p") is not None:
+        # series leg: the same instant and entry price as the virtual accounts (it used to start ~1 s later, at :00)
+        t_open, open_p, src = leg["t_open"], leg["open_p"], leg["src"]
     if open_p is None:
         open_p, src = await prices.real_live_price(uid, p["po_asset"])
         if open_p is None:
             open_p, src = await prices.live_price(uid, p["po_asset"])
+    if open_p is not None and not engine.po_family(src) and not engine.non_po_ok(s, p["po_asset"]):
+        open_p = None  # an OTC pair is never priced by Yahoo
     if open_p is None:
         return None
     payout, pay_src = await prices.payout_now(uid, p["po_asset"])
@@ -157,24 +165,43 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
     if not amount or amount < 1:
         return None
     st = effective_strategy(s)
-    t = {**engine.base_trade(ctx, p, "virtual", engine.REAL_SHADOW_STRATEGY, amount, acc["mg_step"] if is_martingale(st) else None),
+    mg = (int((p.get("overlap") or {}).get("depth") or 0) if p.get("session") else acc["mg_step"]) if is_martingale(st) else None
+    t = {**engine.base_trade(ctx, p, "virtual", engine.REAL_SHADOW_STRATEGY, amount, mg),
          "shadow": True, "shadow_account": "real", "shadow_strategy": st, "shadow_delay_s": wait, "entry_correction_s": corr, "entry_correction_applied": applied, "entry_shift_s": entry_shift,
          "payout": payout, "payout_source": pay_src, "open_price": open_p,
          "close_price": None, "price_source": src, "open_price_source": src, "balance_after": None}
+    if leg:
+        from datetime import datetime, timezone
+        t["opened_at"] = datetime.fromtimestamp(t_open, timezone.utc).isoformat()
     await db.trades.insert_one(dict(t))
-    await asyncio.sleep(max(0.0, p["expiry_seconds"] + entry_shift))  # стартовали раньше на |shift| — и закрываемся раньше
-    close_p, close_src = await prices.real_live_price(uid, p["po_asset"])
+    if leg:
+        await asyncio.sleep(max(0.0, t_open + p["expiry_seconds"] - time.time()))
+    else:
+        await asyncio.sleep(max(0.0, p["expiry_seconds"] + entry_shift))  # стартовали раньше на |shift| — и закрываемся раньше
+    dec = await engine.leg_decision(ctx["sig_id"]) if leg else None
+    decided = engine.decided_settlement(dec, open_p, src)
+    close_p = close_src = None
+    if decided:
+        # the result the series decided with (same PO price): a WIN here is never followed by an overlap
+        open_p, close_p, _ = decided
+        close_src = f"{dec['decision_source']} · решение серии"
+    if close_p is None:
+        close_p, close_src = await prices.real_live_price(uid, p["po_asset"])
     if close_p is None:
         close_p, close_src = await prices.live_price(uid, p["po_asset"])
     if close_p is None:
         _, close_p, close_src = await engine.virtual_close(uid, p, t_open, open_p, src)
+    if close_p is not None and not decided and not engine.po_family(close_src) and not engine.non_po_ok(s, p["po_asset"]):
+        close_p = None
     if close_p is None:
         await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия REAL-счёта"}})
         return None
-    res = engine.outcome(t["direction"], open_p, close_p)
+    res = decided[2] if decided and t["direction"] == dec.get("decision_direction") else engine.outcome(t["direction"], open_p, close_p)
     profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
     upd = {"$inc": {"balance": profit}}
-    if not t["overlap"]:
+    if p.get("session"):
+        pass  # series legs: the stake comes from the series chain, the account's martingale step is not touched
+    elif not t["overlap"]:
         cur = await db.real_shadow_accounts.find_one({"user_id": uid}, {"_id": 0}) or acc
         upd["$set"] = {"mg_step": engine.next_mg_step(cur["mg_step"], res, s["mg_max_steps"])}
     elif res == "win":
@@ -184,7 +211,7 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
         "open_price": open_p, "close_price": close_p, "price_source": (f"вход: {src}; выход: {close_src}" if (entry_shift and close_src and close_src != src) else (close_src or src)),
         "open_price_source": src, "close_price_source": close_src or src,
         "status": "closed", "result": res, "profit": profit, "balance_after": round(after["balance"], 2) if after else None,
-        "closed_at": iso()}})
+        "closed_at": iso(), **({k: v for k, v in dec.items() if k.startswith("decision_")} if decided else {})}})
     return None
 
 

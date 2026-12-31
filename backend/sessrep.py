@@ -210,6 +210,20 @@ async def session_logs(uid: str, log_id: str) -> list:
     return out
 
 
+async def series_section(uid: str, sig_ids: list, scopes: list) -> list:
+    """«Серии перекрытий: …» from the session's actual trades (virtual, REAL-сверка and PO separately) + the stop, if it fired."""
+    import engine
+    import series_stats
+    import series_streak
+    s = await get_settings(uid)
+    rows = await db.trades.find({"user_id": uid, "signal_id": {"$in": sig_ids}}, {"_id": 0}).to_list(5000)
+    out = series_stats.lines(rows, series_streak.limit(s), engine.series_cap(s))
+    stop = await db.series_streaks.find_one({"user_id": uid, "scope": {"$in": scopes}, "stopped": True}, {"_id": 0})
+    if stop:
+        out.append(f"⛔ {series_streak.stop_text(int(stop.get('lost') or 0), int(stop.get('limit') or 0))}")
+    return out
+
+
 async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> list:
     tz = ZoneInfo(tz_name)
     logs = await session_logs(uid, log_id)
@@ -309,6 +323,10 @@ async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> 
             f"Лишних входов: {len(extra)}, дублей: {sum(len(v) > 1 for v in ours.values())}"]
     if reads:
         summ.append(f"Решения по плану совпали с итогом сделки PO: {sum(r['match'] for r in reads)} из {len(reads)}")
+    try:
+        summ += await series_section(uid, [x["id"] for x in sigs], ids)
+    except Exception as e:  # noqa: BLE001 — the series section must not break the report
+        log.warning("series section: %s", type(e).__name__)
     if divergences:
         summ.append("Расхождения:\n" + "\n".join(f"– {d}" for d in divergences[:20]))
     try:

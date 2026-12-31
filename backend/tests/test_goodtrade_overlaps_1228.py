@@ -132,7 +132,8 @@ def test_1228_dead_po_stream_still_decides_by_the_backup_quote(sim, monkeypatch)
     for name in ("market_price", "get_price", "live_price"):
         monkeypatch.setattr(prices, name, quote)
     monkeypatch.setattr(sim.po, "place", no_order)
-    r = run_session(sim, monkeypatch, SESSION_1228, MOVES_1228, "2026-12-28", "14:09")
+    # since 30.12 Yahoo may decide an OTC branch only with allow_non_po_quotes_for_otc switched on (default off)
+    r = run_session(sim, monkeypatch, SESSION_1228, MOVES_1228, "2026-12-28", "14:09", settings={"allow_non_po_quotes_for_otc": True})
     v = [(datetime.fromisoformat(t["opened_at"]).astimezone(MSK).strftime("%H:%M"), t["direction"]) for t in virt(r)]
     minutes = [(datetime.fromtimestamp(datetime.fromisoformat(t["opened_at"]).timestamp() + 0.9, MSK).strftime("%H:%M"), t["direction"])
                for t in virt(r)]

@@ -177,3 +177,10 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("tg_sim не подключён")
+
+try:
+    import series_stats
+    router.routes.extend(series_stats.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("series_stats не подключён")

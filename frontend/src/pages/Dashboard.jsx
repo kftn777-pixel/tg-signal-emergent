@@ -139,7 +139,7 @@ export default function Dashboard() {
           <SignalFeedView signals={visibleSignals} refresh={refresh} signalAlerts={signalAlerts} />
         </main>
         <div className="col-span-full">
-          <TradesTableView trades={trades} stats={chartStats} />
+          <TradesTableView trades={trades} stats={chartStats} lostLimit={settings?.max_overlaps} seriesCap={settings?.plan_series_max_overlaps} />
         </div>
       </div>
       <p className="text-[10px] text-zinc-500 mt-4">Pocket Option подключается через неофициальный протокол. Торговля бинарными опционами связана с высоким риском потери средств.</p>

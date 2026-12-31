@@ -82,6 +82,7 @@ class SettingsIn(BaseModel):
     max_overlaps: Optional[int] = Field(None, ge=0, le=10)
     plan_series_max_overlaps: Optional[int] = Field(None, ge=0, le=10)
     first_entry_late_po: Optional[bool] = None
+    allow_non_po_quotes_for_otc: Optional[bool] = None
     notify_pocket: Optional[bool] = None
     notify_virtual: Optional[bool] = None
     auto_disable_wr: Optional[float] = Field(None, ge=0, le=100)
