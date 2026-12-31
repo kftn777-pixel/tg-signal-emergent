@@ -1,0 +1,27 @@
+name: apply-twin-media
+on:
+  push:
+    branches: [feat/twin-learn-media]
+    paths: ['.github/workflows/apply-twin-media.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/twin-learn-media
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/eb8fca7b720f4b2dbe2fe23b8e330db0_twin-media.tgz
+          SHA: a1cbf5606c29f07089dbde76cfc6b64cc99bb43e3513df7ca55ec0bc0be8b586
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-twin-media.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Read-only study of public channel media: /api/tg/media (transcript, frames, audio)'
+          git push origin HEAD:feat/twin-learn-media
