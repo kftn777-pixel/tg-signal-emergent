@@ -19,7 +19,13 @@ from session_parser import parse_report, parse_session
 
 
 @pytest.mark.parametrize("tz", ["Europe/Moscow", "UTC"])
-def test_generated_goodtrade_messages_use_future_msk_times_and_session_format(tz):
+def test_generated_goodtrade_messages_use_future_msk_times_and_session_format(tz, monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, zone=None):
+            return datetime(2026, 12, 31, 12, 0, tzinfo=zone)
+
+    monkeypatch.setattr(test_session, "datetime", FixedDatetime)
     messages = test_session._messages(tz)
     pair, *rest = messages
 
