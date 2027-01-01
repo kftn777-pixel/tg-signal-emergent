@@ -4,6 +4,7 @@ import { ListOrdered } from "lucide-react";
 import { fmt, fmtTime, STRATEGY_LABELS } from "@/lib/api";
 import { Panel, DirBadge, ResultBadge, CandleMark } from "@/components/kit";
 import { seriesLine } from "@/lib/seriesStats.mjs";
+import { resultNote } from "@/lib/resultNote.mjs";
 
 const TABS = [["", "Все"], ["pocket", "Pocket Option"], ["virtual", "Виртуальные"]];
 
@@ -23,7 +24,7 @@ function decisionNote(t) {
 
 function Row({ t }) {
   const pos = (t.profit || 0) >= 0;
-  const dn = decisionNote(t);
+  const dn = [resultNote(t), decisionNote(t)].filter(Boolean).join(" · ");
   const leg = t.series_leg != null ? (t.series_leg ? `серия: перекрытие ${t.series_leg}` : "серия: вход") : "";
   return (
     <tr data-testid={`trade-row-${t.id}`} className="border-b border-zinc-800 hover:bg-zinc-900 font-mono tabular-nums text-xs">

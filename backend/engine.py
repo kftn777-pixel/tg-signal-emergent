@@ -13,6 +13,7 @@ from session_parser import parse_session, parse_report, parse_shot_caption, CAP_
 from hub import po_for, tg_for
 from auth import access_info
 import prices
+import result_guard
 import volatility
 
 log = logging.getLogger("engine")
@@ -169,10 +170,8 @@ def series_end(p: dict, s: dict) -> bool:
 
 
 def outcome(direction: str, open_p: float, close_p: float) -> str:
-    if close_p == open_p:
-        return "draw"
-    up = close_p > open_p
-    return "win" if (up and direction == "call") or (not up and direction == "put") else "loss"
+    """CALL wins above the open, PUT below; equal prices = draw (stake returned). One rule for every virtual row: result_guard."""
+    return result_guard.outcome(direction, open_p, close_p)
 
 
 async def set_signal(sig_id: str, **fields) -> None:
@@ -2118,28 +2117,20 @@ def base_trade(ctx: dict, p: dict, kind: str, strategy: str, amount: float, mg_s
 
 
 async def sync_virtual_to_broker(uid: str, sig_id: str, s: dict) -> None:
-    """Broker result is the truth: virtual trades on the same signal must not disagree with a settled Pocket trade."""
+    """A settled Pocket trade on the same signal is kept beside the virtual rows (broker_result), never written over them:
+    the PO deal went in at its own price and instant, a virtual row's result is read from its own recorded prices
+    (01.01 BHDCNY: a REAL deal lost while the rows showed 18.29448 → 18.29583 for a CALL and were rewritten to LOSS)."""
     real = await db.trades.find_one({"user_id": uid, "signal_id": sig_id, "kind": "pocket", "status": "closed",
-                                     "result": {"$in": ["win", "loss", "draw"]}}, {"_id": 0, "result": 1, "direction": 1, "account": 1},
+                                     "result": {"$in": ["win", "loss", "draw"]}}, {"_id": 0, "id": 1, "result": 1, "direction": 1, "account": 1},
                                     sort=[("closed_at", -1)])
     if not real:
         return
-    rows = await db.trades.find({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "status": "closed", "first_entry": {"$ne": True},
-                                 "direction": real["direction"], "result": {"$ne": real["result"]},
-                                 "entry_correction_applied": {"$in": [None, 0]}}, {"_id": 0}).to_list(20)
-    res = real["result"]
+    rows = await db.trades.find({"user_id": uid, "signal_id": sig_id, "kind": "virtual", "status": "closed"}, {"_id": 0}).to_list(20)
+    import result_repair
     for v in rows:
-        profit = round(v["amount"] * (v.get("payout") or 80) / 100, 2) if res == "win" else (-v["amount"] if res == "loss" else 0.0)
-        fix = {"result": res, "profit": profit, "broker_synced": {"account": real.get("account"), "was": v.get("result"), "was_profit": v.get("profit")}}
-        if not v.get("shadow"):
-            upd = {"$inc": {"balance": round(profit - (v.get("profit") or 0), 2)}}
-            if not v.get("overlap") and v.get("mg_step") is not None:
-                upd["$set"] = {"mg_step": next_mg_step(v["mg_step"], res, s["mg_max_steps"])}
-            acc = await db.virtual_accounts.find_one_and_update({"user_id": uid, "strategy": v["strategy"]}, upd,
-                                                                projection={"_id": 0}, return_document=ReturnDocument.AFTER)
-            if acc:
-                fix["balance_after"] = round(acc["balance"], 2)
-        await db.trades.update_one({"id": v["id"]}, {"$set": fix})
+        differs = v.get("direction") == real["direction"] and v.get("result") != real["result"]
+        note = {"broker_result": {"account": real.get("account"), "result": real["result"], "trade_id": real.get("id")}} if differs else {}
+        await result_repair.fix_row(v, "sync_virtual_to_broker", note)
 
 
 async def overlap_amount(uid: str, p: dict, kind: str, strategy, balance: float):
@@ -2323,33 +2314,35 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
     settled = await po_mirror_close(uid, mirror["po_trade"], p["expiry_seconds"]) if mirror and mirror.get("po_trade") else None
     dec = await leg_decision(ctx["sig_id"]) if series else None
     decided = decided_settlement(dec, open_p, src)
-    if settled:
-        # Mirror of the PO deal: its prices and the broker's result (the stream quotes can disagree with the deal feed)
+    result_source = None
+    if settled and settled["close"] is not None:
+        # Mirror of a PO deal with its own prices (DEMO deal): the row shows the deal and is read from these prices
         open_p, close_p, src = settled["open"] if settled["open"] is not None else open_p, settled["close"], "pocket-deal"
-        if close_p is None and decided:
-            close_p, src = decided[1], f"pocket-deal; закрытие: {dec['decision_source']} · решение серии"
-        decided = None  # the broker's result is the truth for a mirrored deal (a disagreement is logged by record_result_read)
+        decided = None
+    elif decided:
+        # settle with the very price/result the next-branch decision used (same PO feed, same moment); a REAL deal without
+        # prices of its own no longer lends its result to these prices (01.01 BHDCNY CALL 18.29448 → 18.29583 was LOSS)
+        open_p, close_p, _ = decided
+        src = f"{dec['decision_source']} · решение серии"
+    elif settled:
+        # a deal without prices and no decision price: nothing to read the row from but the broker — marked on the row
+        close_p, result_source = None, "broker"
     else:
-        if decided:
-            # settle with the very price/result the next-branch decision used (same PO feed, same moment)
-            open_p, close_p, _ = decided
-            src = f"{dec['decision_source']} · решение серии"
-        else:
-            open_p, close_p, src = await (virtual_corrected_close(uid, p, t_open, open_p, src) if applied else virtual_close(uid, p, t_open, open_p, src))
-            if close_p is not None and not po_family(src) and not ctx["non_po_ok"]:
-                close_p = None  # never record an OTC close from Yahoo
+        open_p, close_p, src = await (virtual_corrected_close(uid, p, t_open, open_p, src) if applied else virtual_close(uid, p, t_open, open_p, src))
+        if close_p is not None and not po_family(src) and not ctx["non_po_ok"]:
+            close_p = None  # never record an OTC close from Yahoo
     audit = {k: v for k, v in (dec or {}).items() if k.startswith("decision_")}
     for t in trades:
-        if close_p is None and not settled:
+        broker_row = result_source == "broker" and t["direction"] == settled["direction"]
+        if close_p is None and not broker_row:
             await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия: Pocket Option не подключён и свечей в истории нет"}})
             continue
-        if settled and t["direction"] == settled["direction"]:
+        if broker_row:
             res = settled["result"]
-        elif decided and t["direction"] == dec.get("decision_direction"):
-            res = decided[2]
         else:
-            res = outcome(t["direction"], open_p, close_p)
-        profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
+            res = decided[2] if decided and t["direction"] == dec.get("decision_direction") else outcome(t["direction"], open_p, close_p)
+            res = result_guard.checked(t, open_p, close_p, res, "run_virtual")
+        profit = result_guard.profit_for(t["amount"], payout, res)
         upd = {"$inc": {"balance": profit}}
         if series:
             pass  # the series chain sets the stake; a Goodtrade/twin leg never moves the account's martingale step
@@ -2360,9 +2353,14 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
             upd["$set"] = {"mg_step": 0}
         acc = await db.virtual_accounts.find_one_and_update(
             {"user_id": uid, "strategy": t["strategy"]}, upd, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+        extra = {}
+        if broker_row:
+            extra["result_source"] = "broker"
+        elif settled and settled["result"] != res:
+            extra["broker_result"] = {"account": settled.get("account"), "result": settled["result"], "trade_id": settled.get("trade_id")}
         await db.trades.update_one({"id": t["id"]}, {"$set": {
             "open_price": open_p, "close_price": close_p, "price_source": src, "status": "closed", "result": res, "profit": profit,
-            "balance_after": round(acc["balance"], 2), "close_price_source": src, "closed_at": iso(), **audit}})
+            "balance_after": round(acc["balance"], 2), "close_price_source": src, "closed_at": iso(), **audit, **extra}})
     await shadow_task
     return None
 
@@ -2401,11 +2399,12 @@ async def po_mirror_entry(ctx: dict, p: dict) -> dict:
 async def po_mirror_close(uid: str, trade_id: str, expiry: int) -> dict | None:
     """Settled PO deal the virtual entry mirrors: its open/close prices and the broker's result."""
     for _ in range(int(expiry) + 120):
-        t = await db.trades.find_one({"id": trade_id}, {"_id": 0, "status": 1, "result": 1, "open_price": 1, "close_price": 1, "direction": 1})
+        t = await db.trades.find_one({"id": trade_id}, {"_id": 0, "status": 1, "result": 1, "open_price": 1, "close_price": 1, "direction": 1, "account": 1})
         if not t or t.get("status") in ("error", "skipped"):
             return None
         if t.get("status") == "closed" and t.get("result") in ("win", "loss", "draw"):
-            return {"open": t.get("open_price"), "close": t.get("close_price"), "result": t["result"], "direction": t["direction"]}
+            return {"open": t.get("open_price"), "close": t.get("close_price"), "result": t["result"], "direction": t["direction"],
+                    "account": t.get("account"), "trade_id": trade_id}
         await asyncio.sleep(1)
     return None
 

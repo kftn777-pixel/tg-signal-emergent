@@ -10,6 +10,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+import result_guard
 from auth import get_current_user
 from db import db, get_settings, update_settings, iso, STRATEGIES
 
@@ -197,7 +198,8 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
         await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "closed_at": iso(), "error": "нет цены закрытия REAL-счёта"}})
         return None
     res = decided[2] if decided and t["direction"] == dec.get("decision_direction") else engine.outcome(t["direction"], open_p, close_p)
-    profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
+    res = result_guard.checked(t, open_p, close_p, res, "run_real_shadow")
+    profit = result_guard.profit_for(t["amount"], payout, res)
     upd = {"$inc": {"balance": profit}}
     if p.get("session"):
         pass  # series legs: the stake comes from the series chain, the account's martingale step is not touched
