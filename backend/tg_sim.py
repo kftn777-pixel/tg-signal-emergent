@@ -254,6 +254,8 @@ async def start(body: StartIn, u: dict = Depends(get_current_user)):
         raise HTTPException(400, f"Нужно 1…{MAX_MESSAGES} сообщений")
     if await db.tg_sim_runs.find_one({"user_id": uid, "status": "running"}, {"_id": 1}):
         raise HTTPException(409, "Имитация уже идёт — сначала остановите её")
+    if await db.tg_sim_toggle.find_one({"_id": uid, "enabled": True}, {"_id": 1}):
+        raise HTTPException(409, "Включена непрерывная «Симуляция торговли» — сначала выключите её")
     c = await check(uid, body.channel_id)
     if not c["ok"]:
         raise HTTPException(403, "Публиковать нельзя: " + "; ".join(c["reasons"]))

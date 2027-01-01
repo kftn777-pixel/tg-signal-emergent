@@ -186,6 +186,14 @@ except Exception:  # noqa: BLE001
     logging.getLogger("focus").exception("tg_sim не подключён")
 
 try:
+    import tg_sim_loop
+    router.routes.extend(tg_sim_loop.router.routes)
+    router.add_event_handler("startup", tg_sim_loop.start_supervisor)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("tg_sim_loop не подключён")
+
+try:
     import series_stats
     router.routes.extend(series_stats.router.routes)
 except Exception:  # noqa: BLE001
