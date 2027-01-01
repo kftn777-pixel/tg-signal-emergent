@@ -775,6 +775,18 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
     minute = sp.get("time") or msk_now(s).strftime("%H:%M")
     mkey = msk_now(s).strftime("%Y%m%d") + minute.replace(":", "")
     result = {**sig, "status": "ignored"}
+    day0, wpc, cs = msk_now(s).strftime("%Y%m%d"), sess.get("warn_plan") or {}, sess.get("card_session") or {}
+    if sp["type"] == "open" and sp.get("implied") and wpc.get("card") and wpc.get("day") == day0 and wpc.get("time") == minute \
+            and wpc.get("direction") in ("call", "put") and sp.get("direction") != wpc["direction"]:
+        # a reply to the card «Если сделка зайдёт…» names no direction of the running trade: the card's own direction is that trade
+        await set_signal(sig["id"], card_direction=f"сделка {minute} — {DIR_TXT[wpc['direction']]} по карточке (разбор текста дал "
+                                                   f"{DIR_TXT.get(sp.get('direction'), '?')})")
+        sp = {**sp, "direction": wpc["direction"]}
+    if sp["type"] == "open" and str(cs.get("from") or "").startswith(day0) and mkey < cs["from"] and \
+            not (plan_time(sp) and day0 + plan_time(sp).replace(":", "") >= cs["from"]):
+        note = f"Сообщение прошлой серии (свеча {minute}, до новой сессии по карточке {cs.get('time')}) — записано, на новую сессию не влияет"
+        await set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": sp}, note=note, role="confirm")
+        return {**sig, "status": "ignored", "note": note}
     if sp["type"] == "open" and ch and sig["source"] == "youtube" and sig.get("origin") != "video" and not sig.get("caption"):
         return await yt_prepare(uid, sig, ch, sp.get("asset") or sess["asset"], sess["asset"] + ("_otc" if sess["otc"] else ""), sp["direction"], sp.get("expiry"), p_extra={"session": sp})
     if sp["type"] == "open" and sig["source"] == "telegram" and sp.get("direction") in ("call", "put"):
@@ -809,7 +821,7 @@ async def handle_session(uid: str, sig: dict, sp: dict, s: dict, ch) -> dict:
             late = _late_s(s, sp.get("time"))
             has_plan = bool(sp.get("plan_win") or sp.get("plan_loss"))
             fe = None
-            if sync and not sess.get("executed") and not sp.get("overlap") and 1 < late <= FIRST_ENTRY_MAX_LAG_S:
+            if sync and fresh_session(sess, day0) and not sp.get("overlap") and 1 < late <= FIRST_ENTRY_MAX_LAG_S:
                 # The session's first trader entry, known only once it is running: repeated from PO price history (virtual)
                 shot = sess.get("first_shot") or {}
                 own = shot_entry_ts(sig, s) if sp.get("shot") else None
@@ -911,6 +923,55 @@ def shot_entry_ts(sig: dict, s: dict) -> float | None:
     return None
 
 
+def fresh_session(sess: dict, day: str) -> bool:
+    """No entry of the current session yet: none at all, or none since the card that started a new session (card_session.from)."""
+    done = sess.get("executed") or {}
+    cs = sess.get("card_session") or {}
+    if cs.get("from") and str(cs["from"]).startswith(day):
+        return not any(str(k) >= cs["from"] for k in done)
+    return not done
+
+
+async def new_card_session(uid: str, sig: dict, sp: dict, s: dict, ch, key: dict, cur: dict) -> str | None:
+    """A «Торговый сигнал» card for a LATER minute than everything of the running series / the earlier card: the trader starts a new
+    session (after a fixed loss, a stop or a finished series he posts the card again). The old series state is closed (armed plan
+    entries cancelled, stake chain back to base, counters 0) so the card is armed like the first one. Returns the note, or None
+    when there is nothing stale (first card, the same card again, or the card's minute is already taken by the running series).
+    The «Макс. N серий подряд» counter (fully lost series in a row) is kept: it is scoped to the session journal, not to the card."""
+    day = msk_now(s).strftime("%Y%m%d")
+    card_key = day + sp["time"].replace(":", "")
+    now_key = msk_now(s).strftime("%Y%m%d%H%M")
+    wp = cur.get("warn_plan") or {}
+    wp = wp if wp.get("day") == day else {}
+    if (wp.get("time"), wp.get("direction")) == (sp["time"], sp["direction"]) and (wp.get("used") or wp.get("token")):
+        return None  # the same card again (same minute and direction): deduped by arm_warning
+    today = [str(k) for k in (cur.get("executed") or {}) if str(k).startswith(day)]
+    series = bool(cur.get("last_signal_id") or cur.get("step") or cur.get("series_reset") or cur.get("series_id"))
+    earlier_card = bool(wp.get("used") or wp.get("armed"))
+    if not (series or earlier_card or today):
+        return None
+    if any(k >= card_key or k > now_key for k in today):
+        return None  # the running series already holds this (or a later) minute: not a later session
+    prev = {"last_minute": cur.get("last_minute"), "step": cur.get("step") or 0, "series_reset": bool(cur.get("series_reset")),
+            "card": wp.get("used") or wp.get("time"), "at": iso()}
+    await close_series(uid, key, ch, f"новая сессия по карточке «Торговый сигнал» ({sp['time']})")
+    await db.channel_sessions.update_one(key, {"$set": {"step": 0, "last_signal_id": None, "last_open_price": None, "series_reset": False,
+                                                        "series_id": None, "trader_step": 0, "last_direction": None, "last_minute": None,
+                                                        "warn_plan": None, "card_session": {"from": card_key, "time": sp["time"], "sig_id": sig["id"],
+                                                                                            "prev": prev}, "updated_at": iso()},
+                                               "$inc": {"gen": 1}})
+    last = f"последний вход {prev['last_minute']}" if prev["last_minute"] else "входов не было"
+    note = (f"Новая сессия по карточке: прошлая серия закрыта ({last}"
+            + (f", прошлая карточка {prev['card']}" if prev["card"] else "") + "), счётчики серии с нуля")
+    await set_signal(sig["id"], new_session=prev)
+    try:
+        from elog import event
+        await event(uid, "session", "info", f"{sig.get('channel') or ''}: новая сессия по карточке {sp.get('asset') or ''} {sp['time']} — {note}")
+    except Exception as e:  # noqa: BLE001 — the audit event must not stop the entry
+        log.info("card session event: %s", type(e).__name__)
+    return note
+
+
 async def entry_warning(uid: str, sig: dict, sp: dict, s: dict, ch, key: dict) -> dict:
     """«В этом 09:30 мск проведем торговую сессию» (start time) or «в 17:04 откроем покупку» (direction, maybe time/pair)."""
     day = msk_now(s).strftime("%Y%m%d")
@@ -929,14 +990,23 @@ async def entry_warning(uid: str, sig: dict, sp: dict, s: dict, ch, key: dict) -
         await db.channel_sessions.update_one(key, {"$set": {**key, **upd}}, upsert=True)
         head = f"Старт сессии трейдера в {sp['time']} МСК: время первого входа запомнено, окно сессии открыто"
     else:
+        fresh = await new_card_session(uid, sig, sp, s, ch, key, cur) if sp.get("start_card") and sp.get("time") else None
+        if fresh:
+            wp = {}
         if sp.get("asset"):
             await ensure_pair(uid, sig, ch, alias_asset(sp["asset"]), bool(sp.get("otc")))
             wp.update(asset=alias_asset(sp["asset"]), otc=bool(sp.get("otc")))
-        wp.update(day=day, direction=sp["direction"], warn_id=sig["id"])
+        if sp.get("start_card") and sp.get("time") and (wp.get("time"), wp.get("direction")) != (sp["time"], sp["direction"]):
+            # another card (new minute or direction): the earlier card's «used»/armed entry must not swallow this one
+            for k in ("used", "token", "armed"):
+                wp.pop(k, None)
+        wp.update(day=day, direction=sp["direction"], warn_id=sig["id"], **({"card": True} if sp.get("start_card") else {}))
         if sp.get("time"):
-            wp.update(time=sp["time"], time_src="предупреждение")
+            wp.update(time=sp["time"], time_src="карточка" if sp.get("start_card") else "предупреждение")
         await db.channel_sessions.update_one(key, {"$set": {**key, "warn_plan": wp, "updated_at": iso()}}, upsert=True)
         head = f"Предупреждение трейдера о входе: {DIR_TXT[sp['direction']]}" + (f" в {sp['time']}" if sp.get("time") else "")
+        if fresh:
+            head = fresh + " · " + head
     live = await db.channel_sessions.find_one(key, {"_id": 0, "log_id": 1})
     if (live or {}).get("log_id") and sp["type"] != "announce":
         await set_signal(sig["id"], session_id=live["log_id"])
@@ -954,9 +1024,13 @@ async def arm_warning(uid: str, sig: dict, s: dict, ch, key: dict, quiet: bool =
     """Arm the warned entry once pair + direction + minute are known; otherwise say what is missing (nothing is invented)."""
     sess = await db.channel_sessions.find_one(key, {"_id": 0}) or {}
     wp = sess.get("warn_plan") or {}
-    if wp.get("day") != msk_now(s).strftime("%Y%m%d") or wp.get("used"):
+    if wp.get("day") != msk_now(s).strftime("%Y%m%d"):
         return None
     asset, otc = (wp["asset"], wp.get("otc")) if wp.get("asset") else (sess.get("asset"), sess.get("otc"))
+    if wp.get("used") and wp.get("used") == wp.get("time"):
+        # this warning/card has been entered already; an earlier card's «used» never blocks a later card (Goodtrade 01.01 16:07)
+        return None if quiet else (f"план входа: {_pair_txt(asset, otc)} {DIR_TXT.get(wp.get('direction'), '')} в {wp['used']} — "
+                                   f"вход по этой карточке уже сделан (одна ставка)")
     if quiet and not wp.get("direction") and wp.get("time") and _late_s(s, wp["time"]) > 0:
         return None  # pair after the announced start: nothing planned, nothing to say
     missing = [n for n, v in (("пара", asset), ("направление", wp.get("direction")), ("время", wp.get("time"))) if not v]
@@ -976,7 +1050,7 @@ async def arm_warning(uid: str, sig: dict, s: dict, ch, key: dict, quiet: bool =
     if (sess.get("executed") or {}).get(mkey):
         return f"план входа: {known} — на свечу {minute} вход уже есть (одна ставка)"
     if late > -1.5:
-        if late <= FIRST_ENTRY_MAX_LAG_S and not sess.get("executed"):
+        if late <= FIRST_ENTRY_MAX_LAG_S and (wp.get("card") or fresh_session(sess, msk_now(s).strftime("%Y%m%d"))):
             fe = await first_entry_replay(uid, sig, {**sess, "asset": asset, "otc": otc}, key, s, ch, wp["direction"], time.time() - late, late,
                                           "предупреждение трейдера")
             if fe:
@@ -991,8 +1065,14 @@ async def arm_warning(uid: str, sig: dict, s: dict, ch, key: dict, quiet: bool =
     token = str(uuid.uuid4())
     await db.channel_sessions.update_one(key, {"$set": {"warn_plan.token": token, "warn_plan.armed": list(sig_key)}})
     asyncio.create_task(run_warned_entry(uid, key, token, s, ch, sig))
-    return (f"план входа: {_pair_txt(asset, otc)} {DIR_TXT[wp['direction']]} в {minute} — вход на границе минуты "
-            f"(за {ENTRY_BEFORE_CLOSE_S:g} с до {minute}), Pocket Option и виртуально")
+    out = (f"план входа: {_pair_txt(asset, otc)} {DIR_TXT[wp['direction']]} в {minute} — вход на границе минуты "
+           f"(за {ENTRY_BEFORE_CLOSE_S:g} с до {minute}), Pocket Option и виртуально")
+    import series_streak
+    stop = await series_streak.stopped(uid, series_streak.key_for(sig.get("channel_id")), sess.get("log_id") or key.get("channel_key"), s)
+    if stop:
+        out += (f" · ⚠ сейчас действует {stop}: если стоп не сбросить до {minute}, вход будет пропущен. Варианты: сбросить стоп серий (POST /api/series-stats/reset-stop), "
+                f"увеличить «Макс. N серий подряд» или 0 = без стопа (настройку бот не меняет)")
+    return out
 
 
 async def run_warned_entry(uid: str, key: dict, token: str, s: dict, ch, origin: dict) -> None:

@@ -2,6 +2,9 @@
 Валютная пара · Время (entry minute, ~1 min ahead) · Направление · Экспирация · Перекрытия «до 3х» + «сумма умножается на 2.5».
 It is the trader's FIRST ENTRY announced in advance: it becomes the session's first-entry plan (engine `first_plan`), armed at the
 minute boundary 0.6 s before the close like plan entries, or repeated from PO price history when it arrives after the minute opened.
+The card may also come in the MIDDLE of the stream: after a fixed loss / stop / «Закончим» the trader starts a new session with the same
+card. A card for a later minute than the running series closes the stale series state («Новая сессия по карточке») and is armed like
+the first one; only the same card (same message id, or same pair + minute + direction) is deduped.
 Stake sizes and the strategy are never changed here: the card's overlap rules are only compared with the settings and reported."""
 import re
 
@@ -79,6 +82,15 @@ def rules_note(card: dict, s: dict) -> str:
 
 async def handle(uid: str, sig: dict, card: dict, s: dict, ch) -> dict:
     import engine
+    mids = sig.get("tg_message_ids") or []
+    dup = await engine.db.signals.find_one({"user_id": uid, "channel_id": sig.get("channel_id"), "tg_message_ids": {"$in": mids},
+                                            "start_card": {"$exists": True}, "id": {"$ne": sig["id"]}}, {"_id": 0, "id": 1}) if mids else None
+    if dup:
+        # the same card message delivered again (catch-up, reconnect): one entry per card, never a second one
+        note = f"Повтор той же карточки «Торговый сигнал» (сообщение id {mids[0]}) — уже учтена, второй вход не делаем"
+        await engine.set_signal(sig["id"], status="ignored", parsed={"is_signal": False, "session": first_plan(card)}, note=note,
+                                role="first_plan", duplicate_of=dup["id"])
+        return {**sig, "status": "ignored", "note": note}
     note = rules_note(card, s)
     await engine.set_signal(sig["id"], start_card={**card, **({"rules_note": note} if note else {})})
     r = await engine.handle_session(uid, sig, first_plan(card), s, ch)
