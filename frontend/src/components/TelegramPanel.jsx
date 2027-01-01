@@ -22,6 +22,7 @@ import { OwnChannelsList } from "@/components/OwnChannelsList";
 import { FocusButton } from "@/components/FocusButton";
 import { SessionStartButton } from "@/components/SessionControls";
 import { TwinAlex } from "@/components/TwinAlex";
+import { TgSimToggle } from "@/components/TgSimToggle";
 
 function KeysForm({ settings, f, setF }) {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -382,6 +383,7 @@ function ChannelManager({ selected, settings, refresh }) {
       </div>
       <OwnChannelsList />
       <TwinAlex />
+      <TgSimToggle />
       {dialogs === null ? (
         <Button data-testid="tg-load-dialogs-btn" onClick={async () => { const r = await call(() => api.get("/telegram/dialogs")); if (r) setDialogs(r); }} className={btnGhost}>
           <RefreshCw size={13} className="mr-1" /> Выбрать из моих каналов
