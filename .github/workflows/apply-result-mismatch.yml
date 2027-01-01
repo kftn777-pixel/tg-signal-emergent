@@ -1,0 +1,26 @@
+name: apply-result-mismatch
+on:
+  push:
+    branches: [fix/result-mismatch]
+    paths: ['.github/workflows/apply-result-mismatch.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/result-mismatch
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/f76fc325ba8d4ded9f3639dc6e96c306_result_mismatch.tgz
+          SHA: ac81f81f2306420831dee50341134face601037c1bb7d81ef10abeba4f71b1be
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-result-mismatch.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Итог виртуальной сделки = её собственные цены: сделка PO больше не переписывает виртуальные строки; проверка перед записью; админ-сверка истории (dry-run)'
+          git push origin HEAD:fix/result-mismatch
