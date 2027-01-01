@@ -19,12 +19,12 @@ const hm = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit",
 
 function BacktestTable({ bt }) {
   if (bt.running) return <p className="text-[11px] text-zinc-400">Загружаю историю свечей Pocket Option… нажмите ещё раз через минуту.</p>;
-  if (bt.error) return <p className="text-[11px] text-[#FF3B30]">{bt.error}</p>;
+  if (bt.error) return <p className="text-[11px] text-[#FF3B30]">{bt.error} · фильтр ≥{bt.min_payout}% · {(bt.pairs || []).map((p) => `${p.pair}: ${p.error}`).join("; ")}</p>;
   const rows = [["Все данные", bt.all], ["1-я половина", bt.first_half], ["2-я половина (вне выборки)", bt.second_half]].filter((r) => r[1]);
   const be = bt.all?.break_even || {};
   return (
     <div data-testid="twin-alex-backtest" className="flex flex-col gap-1 text-[10px] text-zinc-300">
-      <div className="text-zinc-400">{(bt.pairs || []).map((p) => `${p.pair}: ${p.candles || 0} свечей · ${p.hours || 0} ч${p.with_wicks ? "" : " · без теней"}`).join(" · ")}</div>
+      <div className="text-zinc-400">Фильтр ≥{bt.min_payout}%: {(bt.pairs || []).map((p) => `${p.pair}: ${p.payout == null ? "выплата неизвестна" : `${p.payout}% (${p.payout_source})`}${p.error ? ` — ${p.error}` : ` · ${p.candles || 0} свечей`}`).join(" · ")}</div>
       <table className="w-full font-mono">
         <thead><tr className="text-zinc-500"><th className="text-left">период</th><th>серий</th><th>1-й вход WR</th><th>серии WR</th><th>все 4 минус</th><th>EV/серия</th><th>просадка</th></tr></thead>
         <tbody>

@@ -38,6 +38,7 @@ def settings(s: dict, rules: dict | None = None) -> dict:
             "schedule": [x for x in sched if isinstance(x, str)] if isinstance(sched, list) else L.schedule_slots(rules),
             "schedule_default": not isinstance(sched, list),
             "session_pair": d.get("session_pair") or None,
+            "min_payout": d.get("min_payout", 90), "max_payout_skips": d.get("max_payout_skips", 3),
             "pairs": [p for p in d["pairs"] if isinstance(p, str)] if isinstance(d.get("pairs"), list) else list(L.PAIRS)}
 
 
@@ -96,15 +97,21 @@ async def _minute(uid: str, close_at: float, s: dict, c: dict) -> None:
         if not why:
             return  # outside a session the twin does nothing
         po, src = ta.quote_po(uid)
-        pair, pwhy = L.pick_pair(v2["pairs"], rules, v2["session_pair"])
+        checks = dict(zip(v2["pairs"], await asyncio.gather(*(ta.pair_payout(uid, p) for p in v2["pairs"])))) if po else {}
+        eligible = [p for p in v2["pairs"] if not ta.payout_reason(checks[p], v2["min_payout"])] if po else []
+        pair, pwhy = L.pick_pair(eligible, rules, v2["session_pair"] if v2["session_pair"] in eligible else None)
         if pair is None or po is None:
+            reason = f"нет пар с выплатой >= {v2['min_payout']:g}%" + (f" ({ta.health_note(uid)})" if po is None else "")
             await ta.set_state(uid, start_request=None, slot_done=nxt.strftime("%Y%m%d%H:%M"),
-                               health={"ok": False, "note": pwhy if pair is None else ta.health_note(uid), "at": iso()})
+                               health={"ok": False, "note": reason, "at": iso()}, last_eval={"at": iso(), "note": reason, "pairs": v2["pairs"], "payouts": checks})
+            from elog import event
+            await event(uid, "twin", "info", "Сессия двойника не началась", reason)
             return
         manual = bool(st.get("start_request"))
         first_at = close_at + 60  # one minute for the pair screen and the «Торговый сигнал» card, as the trader does
         sess = ta.new_session(close_at, session_rules(rules), [pair], why)
-        sess.update(every_minute=True, pair=pair, pair_why=pwhy, first_at=first_at, mode="minute" if v2["force_entry"] else "signal",
+        sess.update(every_minute=True, pair=pair, pair_why=pwhy, pair_payout=checks[pair], payout_skips=0,
+                    first_at=first_at, mode="minute" if v2["force_entry"] else "signal",
                     ends_at=first_at + float(m["window_min"]) * 60)
         await ta.set_state(uid, session=sess, series=None, start_request=None, stop_request=None, first_plan=None, feed_last=None, slot_done=nxt.strftime("%Y%m%d%H:%M"))
         if v2["publish_feed"]:
@@ -125,7 +132,7 @@ async def _minute(uid: str, close_at: float, s: dict, c: dict) -> None:
             await ta.finish_series(uid, sess, ser, "aborted", "нет живых котировок Pocket Option — перекрытие не открываю", close_at, rules)
         return
     minute_t = int(close_at) - 60
-    if ser and ser.get("leg_t") != minute_t:
+    if ser and ser.get("leg_t") != minute_t and not ser.get("pending_overlap"):
         sess = await ta.finish_series(uid, sess, ser, "aborted", "серия прервана (пропущено решение, например перезапуск сервера)", close_at, rules)
         ser = None
     look = max(int(rules.get("lookback", 60)), int(m["level_lookback"]) + 2)
@@ -139,7 +146,7 @@ async def _minute(uid: str, close_at: float, s: dict, c: dict) -> None:
     ch = await ta.ensure_channel(uid)
     sset = ta.series_settings(s, rules)
     srules = session_rules(rules)
-    if ser:
+    if ser and not ser.get("pending_overlap"):
         op, op_src = await ta.leg_open_price(uid, ser["last_signal_id"])
         if op is None or not engine.po_family(op_src):
             sess = await ta.finish_series(uid, sess, ser, "aborted", "нет цены входа Pocket Option — серия остановлена", close_at, rules)
@@ -162,14 +169,34 @@ async def _minute(uid: str, close_at: float, s: dict, c: dict) -> None:
                     await _end(uid, sess, "последнее перекрытие не зашло — сессия остановлена, убыток принят (голосовое 18)", close_at, v2, lost=True)
                     return
             else:
+                payout = await ta.pair_payout(uid, pair)
+                reason = ta.payout_reason(payout, v2["min_payout"])
+                if reason:
+                    await _skip_payout(uid, sess, {**ser, "pending_overlap": True}, reason, close_at, v2)
+                    return
                 nd, owhy = L.overlap_direction(cs, ser["direction"], (ser.get("evidence") or {}).get("level"), rules)
                 sig = await ta.emit(uid, ch, pair, nd, close_at, sess, {**ser, "understood": f"{ser.get('understood') or ''}; {owhy}"}, None,
                                     {"prev_signal_id": ser["last_signal_id"], "multiplier": sset["multiplier"], "depth": depth + 1}, (cs[-1]["c"], src))
                 sess = {**sess, "entries": sess.get("entries", 0) + 1}
                 ser = {**ser, "depth": depth + 1, "direction": nd, "last_signal_id": sig, "leg_t": int(close_at)}
+                sess = {**sess, "payout_skips": 0, "pair_payout": payout}
                 await ta.set_state(uid, session=sess, series=ser, last_entry_t=int(close_at))
                 _plan_msg(uid, sess, ser, sset, feed_ctx, v2)
                 return
+    if ser and ser.get("pending_overlap"):
+        payout = await ta.pair_payout(uid, pair)
+        reason = ta.payout_reason(payout, v2["min_payout"])
+        if reason:
+            await _skip_payout(uid, sess, ser, reason, close_at, v2)
+            return
+        nd, owhy = L.overlap_direction(cs, ser["direction"], (ser.get("evidence") or {}).get("level"), rules)
+        sig = await ta.emit(uid, ch, pair, nd, close_at, sess, {**ser, "understood": f"{ser.get('understood') or ''}; {owhy}"}, None,
+                            {"prev_signal_id": ser["last_signal_id"], "multiplier": sset["multiplier"], "depth": ser["depth"] + 1}, (cs[-1]["c"], src))
+        sess = {**sess, "entries": sess.get("entries", 0) + 1, "payout_skips": 0, "pair_payout": payout}
+        ser = {**ser, "pending_overlap": False, "depth": ser["depth"] + 1, "direction": nd, "last_signal_id": sig, "leg_t": int(close_at)}
+        await ta.set_state(uid, session=sess, series=ser, last_entry_t=int(close_at))
+        _plan_msg(uid, sess, ser, sset, feed_ctx, v2)
+        return
     stop = await ta.stop_reason(uid, s, srules, sess)
     if stop or st.get("stop_request"):
         await _end(uid, sess, stop or "кнопка «Остановить сессию»", close_at, v2)
@@ -180,16 +207,42 @@ async def _minute(uid: str, close_at: float, s: dict, c: dict) -> None:
     if not d:
         await ta.set_state(uid, last_eval={"at": iso(), "pairs": [pair], "fired": None, "note": "внутри сессии: правило не дало сигнала (режим «только по сигналу»)"})
         return
+    payout = await ta.pair_payout(uid, pair)
+    reason = ta.payout_reason(payout, v2["min_payout"])
+    if reason:
+        await _skip_payout(uid, sess, None, reason, close_at, v2)
+        return
     forced = bool(d.get("forced"))
     ser = {"id": uuid.uuid4().hex, "pair": pair, "direction": d["direction"], "depth": 0, "rule_id": d["rule_id"], "rule": d["rule"],
            "video": d.get("video"), "evidence": d.get("evidence") or {}, "started_at": iso(), "forced": forced,
            "understood": (f"{L.FORCED}: " if forced else "") + f"вход каждую минуту: {d.get('why')}" + (f"; {tl.understood(d)}" if not forced else "")}
     sig = await ta.emit(uid, ch, pair, d["direction"], close_at, sess, ser, {**d, "rule": ser["understood"]}, None, (cs[-1]["c"], src))
-    sess = {**sess, "entries": sess.get("entries", 0) + 1}
+    sess = {**sess, "entries": sess.get("entries", 0) + 1, "payout_skips": 0, "pair_payout": payout}
     ser = {**ser, "last_signal_id": sig, "leg_t": int(close_at)}
     await ta.set_state(uid, session=sess, series=ser, last_entry_t=int(close_at),
                        last_eval={"at": iso(), "pairs": [pair], "fired": d["rule_id"], "forced": bool(d.get("forced"))})
     _plan_msg(uid, sess, ser, sset, feed_ctx, v2)
+
+
+async def _skip_payout(uid: str, sess: dict, ser: dict | None, reason: str, close_at: float, v2: dict) -> None:
+    import engine
+    import twin_alex as ta
+    count = sess.get("payout_skips", 0) + 1
+    sess = {**sess, "payout_skips": count}
+    await ta.set_state(uid, session=sess, series=ser, health={"ok": False, "note": reason, "at": iso()},
+                       last_eval={"at": iso(), "pairs": [sess["pair"]], "fired": None, "note": reason})
+    if count < v2["max_payout_skips"]:
+        return
+    note = f"{reason}; подряд пропущено минут: {count} — сессия остановлена"
+    if ser:
+        sess = await ta.finish_series(uid, sess, ser, "aborted", note, close_at, await ta.load_rules(uid))
+    if v2["publish_feed"]:
+        await feed.publish(uid, "стоп: выплата", note, sess["id"])
+    st = await ta.get_state(uid)
+    if close_at - st.get("payout_alert_at", 0) >= 6 * 3600:
+        await ta.set_state(uid, payout_alert_at=close_at)
+        await engine.send_tg(uid, f"Двойник ALEXGOODTRADE: {note}", translate=False)
+    await _end(uid, sess, note, close_at, v2)
 
 
 async def _end(uid: str, sess: dict, reason: str, close_at: float, v2: dict, lost: bool = False) -> None:
@@ -212,7 +265,9 @@ async def _pair_msgs(uid: str, sess: dict, rules: dict) -> None:
         po, _ = ta.quote_po(uid)
         cs = await ta.closed_candles(po, pair, 60) if po else []
         _, _, lv = L.level_set(cs + cs[-1:], await ta.load_rules(uid)) if len(cs) > 20 else (None, None, [])
-        await feed.publish(uid, "пара", feed.pair_label(pair), sess["id"],
+        payout = await ta.pair_payout(uid, pair)
+        label = f"выплата {payout['payout']:g}%" if payout["payout"] is not None else "выплата неизвестна"
+        await feed.publish(uid, "пара", f"{feed.pair_label(pair)} · {label}", sess["id"],
                            feed.terminal(pair, cs, datetime.now(MSK).strftime("%H:%M:%S"), [x["price"] for x in lv]),
                            extra={"pair_why": sess.get("pair_why")})
 
@@ -228,6 +283,9 @@ async def _pair_msgs(uid: str, sess: dict, rules: dict) -> None:
         st = await ta.get_state(uid)
         cur = st.get("session") or {}
         if cur.get("id") != sess["id"] or not cs:
+            return
+        s = await get_settings(uid)
+        if ta.payout_reason(await ta.pair_payout(uid, pair), settings(s)["min_payout"]):
             return
         d = L.minute_decision(cs, r, force=sess.get("mode") != "signal")
         if not d:
