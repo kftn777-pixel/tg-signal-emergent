@@ -82,6 +82,7 @@ class SettingsIn(BaseModel):
     max_overlaps: Optional[int] = Field(None, ge=0, le=10)
     plan_series_max_overlaps: Optional[int] = Field(None, ge=0, le=10)
     draw_policy: Optional[str] = Field(None, pattern="^(refund_same_step|count_as_loss)$")
+    plan_branch_source: Optional[str] = Field(None, pattern="^(quote|broker)$")
     first_entry_late_po: Optional[bool] = None
     allow_non_po_quotes_for_otc: Optional[bool] = None
     notify_pocket: Optional[bool] = None
