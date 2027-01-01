@@ -747,12 +747,16 @@ async def report_later(uid: str, session_id: str, delay: float = REPORT_DELAY_S)
         return
     await db.session_reports.insert_one({**key, "sent_at": iso()})
     try:
-        if (await get_settings(uid)).get("session_report") is False:
-            return
-        for part in await session_report(uid, session_id):
-            await engine.send_tg(uid, part, translate=False)
+        if (await get_settings(uid)).get("session_report") is not False:
+            for part in await session_report(uid, session_id):
+                await engine.send_tg(uid, part, translate=False)
     except Exception as e:  # noqa: BLE001
         log.warning("twin report %s: %s", session_id, e)
+    try:
+        import session_chart
+        session_chart.spawn_after(uid, session_id, "twin")
+    except Exception as e:  # noqa: BLE001 — the chart report never touches the twin session
+        log.warning("twin session chart %s: %s", session_id, type(e).__name__)
 
 
 # ── backtest data ────────────────────────────────────────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { History, ChevronDown, ChevronRight, Mic } from "lucide-react";
 import { api, fmt, fmtTime } from "@/lib/api";
 import { Panel, DirBadge, ResultBadge } from "@/components/kit";
+import { SessionReport, SessionChartSettings, TwinReports } from "@/components/SessionReport";
 
 const KIND_RU = { pair: "пара", trade: "сделка", plan: "план", stop: "стоп", report: "отчёт", other: "—", open: "сделка" };
 const pnl = (v) => (v > 0 ? "text-[#00E676]" : v < 0 ? "text-[#FF3B30]" : "text-zinc-400");
@@ -52,6 +53,7 @@ function SessionRow({ s }) {
           <div className="text-[10px] text-zinc-500 pt-1">
             Итог: {m.result} · виртуально (фикс.) {fmt(m.profit)} · Pocket Option {fmt(m.pocket_profit)}{s.end_reason ? ` · завершена: ${s.end_reason}` : ""}
           </div>
+          {!s.active && <SessionReport id={s.id} />}
         </div>
       )}
     </div>
@@ -65,9 +67,11 @@ export default function SessionJournal() {
   return (
     <Panel testId="session-journal" title="Журнал сессий" icon={History}>
       <p className="text-[11px] text-zinc-400 mb-2">Каждая сессия канала: пара, сделки, перекрытия и итог. Результаты — по виртуальной фиксированной ставке.</p>
+      <SessionChartSettings />
       <div className="-mx-3 -mb-3 max-h-[420px] overflow-y-auto scroll-thin border-t border-zinc-800">
         {rows.length === 0 && <div className="p-6 text-center text-xs text-zinc-500 font-mono">[ СЕССИЙ ПОКА НЕТ ]</div>}
         {rows.map((s) => <SessionRow key={s.id} s={s} />)}
+        <TwinReports />
       </div>
     </Panel>
   );
