@@ -67,7 +67,33 @@ def cfg(s: dict) -> dict:
     d = s.get("twin_alex") or {}
     return {"enabled": d.get("enabled") is True, "po_demo": d.get("po_demo") is True, "po_demo_ok": d.get("po_demo_ok"),
             # whitelist (twin_learn.PAIRS by default); an explicit [] is kept = the twin trades nothing
-            "pairs": [p for p in d["pairs"] if isinstance(p, str)] if isinstance(d.get("pairs"), list) else list(twin_learn.PAIRS)}
+            "pairs": [p for p in d["pairs"] if isinstance(p, str)] if isinstance(d.get("pairs"), list) else list(twin_learn.PAIRS),
+            "min_payout": d.get("min_payout", 90), "max_payout_skips": d.get("max_payout_skips", 3)}
+
+
+async def pair_payout(uid: str, pair: str) -> dict:
+    """Current PO payout; the shared helper's 10-minute fallback is too old for twin entries."""
+    import prices
+    try:
+        value, source = await prices.payout_now(uid, pair)
+        cached = prices._PAY.get(pair) if "мин назад" in str(source) else None
+        age = time.time() - cached[1] if cached else None
+        if "мин назад" in str(source) and age is None:
+            match = re.search(r"(\d+) мин назад", source)
+            age = int(match.group(1)) * 60 if match else 301
+        if value is None or float(value) <= 0 or not source or "устарела" in source or (age is not None and age > 300):
+            return {"payout": None, "source": source, "reason": "нет данных по выплате"}
+        return {"payout": float(value), "source": source, "reason": None}
+    except Exception:
+        return {"payout": None, "source": None, "reason": "нет данных по выплате"}
+
+
+def payout_reason(info: dict, threshold: float) -> str | None:
+    if info["payout"] is None:
+        return "нет данных по выплате"
+    if info["payout"] < threshold:
+        return f"выплата {info['payout']:g}% < {threshold:g}%"
+    return None
 
 
 def is_twin(ctx_or_cid) -> bool:
@@ -437,7 +463,12 @@ async def minute(uid: str, close_at: float) -> None:
             return
         if not c["pairs"]:
             return
-        sess = new_session(close_at, rules, c["pairs"], why)
+        checks = dict(zip(c["pairs"], await asyncio.gather(*(pair_payout(uid, p) for p in c["pairs"]))))
+        eligible = [p for p in c["pairs"] if not payout_reason(checks[p], c["min_payout"])]
+        if not eligible:
+            await set_state(uid, health={"ok": False, "note": f"нет пар с выплатой >= {c['min_payout']:g}%", "at": iso()})
+            return
+        sess = new_session(close_at, rules, eligible, why)
         if (rules["session"].get("mode") or "toggle") == "schedule":
             sess["started_hm"] = _local(close_at, s).strftime("%Y%m%d%H:%M")
         await set_state(uid, session=sess, series=None)
@@ -452,7 +483,7 @@ async def minute(uid: str, close_at: float) -> None:
             await finish_series(uid, sess, ser, "aborted", "нет живых котировок Pocket Option — результат входа не определить, перекрытие не открываю", close_at, rules)
         return
     minute_t = int(close_at) - 60
-    if ser and ser.get("leg_t") != minute_t:
+    if ser and ser.get("leg_t") != minute_t and not ser.get("pending_overlap"):
         sess = await finish_series(uid, sess, ser, "aborted", "серия прервана (пропущено решение, например перезапуск сервера)", close_at, rules)
         ser = None
     stop = None if ser else await stop_reason(uid, s, rules, sess)
@@ -488,18 +519,18 @@ async def minute(uid: str, close_at: float) -> None:
         if not cs:
             await finish_series(uid, sess, ser, "aborted", "котировки PO устарели — результат входа не определить, перекрытие не открываю (двойник не торгует)", close_at, rules)
             return
-        op, op_src = await leg_open_price(uid, ser["last_signal_id"])
-        if op is None:
+        op, op_src = (None, None) if ser.get("pending_overlap") else await leg_open_price(uid, ser["last_signal_id"])
+        if op is None and not ser.get("pending_overlap"):
             await finish_series(uid, sess, ser, "aborted", "нет цены входа виртуальной сделки — серия остановлена", close_at, rules)
             return
-        if not engine.po_family(op_src):
+        if not ser.get("pending_overlap") and not engine.po_family(op_src):
             # 30.12 18:53: the leg went in at a Yahoo price and the PO close read it as lost → an overlap after a WIN
             await finish_series(uid, sess, ser, "aborted", f"цена входа из {op_src}, а не Pocket Option — результат не определить, перекрытие не открываю", close_at, rules)
             return
-        res = engine.outcome(ser["direction"], op, cs[-1]["c"])
-        # the leg settles with exactly this price and result (virtual accounts and REAL-сверка): WIN → series over, never an overlap
-        engine.register_decision(ser["last_signal_id"], cs[-1]["c"], src, op, ser["direction"], res == "win",
-                                 "doji" if res == "draw" else "green", "twin")
+        res = "loss" if ser.get("pending_overlap") else engine.outcome(ser["direction"], op, cs[-1]["c"])
+        if not ser.get("pending_overlap"):
+            engine.register_decision(ser["last_signal_id"], cs[-1]["c"], src, op, ser["direction"], res == "win",
+                                     "doji" if res == "draw" else "green", "twin")
         if res == "win":
             await finish_series(uid, sess, ser, "win", "выиграл" + (" с первого раза" if not ser.get("depth") else f" на перекрытии {ser['depth']}"), close_at, rules)
             return
@@ -515,18 +546,28 @@ async def minute(uid: str, close_at: float) -> None:
             d = tl.evaluate(cs, rules)
             direction = d["direction"] if d else direction
         depth = ser.get("depth", 0) + 1
+        payout = await pair_payout(uid, ser["pair"])
+        reason = payout_reason(payout, c["min_payout"])
+        if reason:
+            await set_state(uid, series={**ser, "pending_overlap": True}, health={"ok": False, "note": reason, "at": iso()},
+                            last_eval={"at": iso(), "pairs": [ser["pair"]], "fired": None, "note": reason})
+            return
         sig_id = await emit(uid, ch, ser["pair"], direction, close_at, sess, ser, None,
                             {"prev_signal_id": ser["last_signal_id"], "multiplier": sset["multiplier"], "depth": depth}, (cs[-1]["c"], src))
         sess = {**sess, "entries": sess.get("entries", 0) + 1}
-        await set_state(uid, session=sess, series={**ser, "depth": depth, "direction": direction, "last_signal_id": sig_id, "leg_t": int(close_at)})
+        await set_state(uid, session=sess, series={**ser, "depth": depth, "pending_overlap": False, "direction": direction, "last_signal_id": sig_id, "leg_t": int(close_at)})
         return
     best = None
+    checks = {p: await pair_payout(uid, p) for p in data}
     for p, cs in data.items():
+        if payout_reason(checks[p], c["min_payout"]):
+            continue
         d = tl.evaluate(cs, rules)
         if d and (best is None or (d["priority"], d["evidence"]["score"]) > (best[1]["priority"], best[1]["evidence"]["score"])):
             best = (p, d)
     if not best:
-        await set_state(uid, last_eval={"at": iso(), "pairs": list(data), "fired": None})
+        reason = next((payout_reason(checks[p], c["min_payout"]) for p in data if payout_reason(checks[p], c["min_payout"])), None)
+        await set_state(uid, last_eval={"at": iso(), "pairs": list(data), "fired": None, "note": reason})
         return
     p, d = best
     ser = {"id": uuid.uuid4().hex, "pair": p, "direction": d["direction"], "depth": 0, "rule_id": d["rule_id"], "rule": d["rule"],
@@ -663,13 +704,15 @@ async def session_report(uid: str, session_id: str) -> list:
         res = RES_RU.get((v or {}).get("result"), (v or {}).get("status") or x.get("status") or "нет сделки")
         kind = f"перекрытие {x['depth']}" if x["depth"] else "вход"
         ln = f"#{n} {datetime.fromtimestamp(x['ts'], tz):%H:%M} {x['pair']} {'⬆ покупка' if x['direction'] == 'call' else '⬇ продажа'} · {kind} → {res}"
+        if v and v.get("payout") is not None:
+            ln += f" · выплата {v['payout']:g}% ({v.get('payout_source') or 'источник неизвестен'})"
         if v and v.get("open_price") is not None and v.get("close_price") is not None:
             ln += f" ({tl._pf(v['open_price'])} → {tl._pf(v['close_price'])})"
         if not x["depth"] and x.get("understood"):
             ln += f"\n  Что я понял: {x['understood']}"
         lines.append(ln)
     head = f"🤖 Двойник ALEXGOODTRADE · сессия {a:%d.%m %H:%M}–{b:%H:%M}"
-    summ = [f"🤖 Итог двойника {a:%d.%m %H:%M}–{b:%H:%M}", "Только виртуально: ставки Pocket Option по двойнику не выставлялись." if not cfg(s)["po_demo"] else
+    summ = [f"🤖 Итог двойника {a:%d.%m %H:%M}–{b:%H:%M}", f"Фильтр выплаты PO ≥{cfg(s)['min_payout']:g}% (проверка перед каждым входом).", "Только виртуально: ставки Pocket Option по двойнику не выставлялись." if not cfg(s)["po_demo"] else
             "Режим PO DEMO включён: ставки только на DEMO (REAL запрещён).",
             f"Входов {len(legs)} · серий {len(ser)}: ✅ {won} (с первого раза {first}) / ❌ {lost}" + (f" / прервано {aborted}" if aborted else ""),
             "Сработавшие правила: " + (", ".join(f"{k} ×{v}" for k, v in rules.items()) or "—")]
@@ -758,15 +801,22 @@ async def po_history(po, pair: str, pages: int) -> list:
     return cs
 
 
-async def run_backtest(uid: str, pairs: list, source: str, pages: int, payout: float) -> dict:
+async def run_backtest(uid: str, pairs: list, source: str, pages: int) -> dict:
     s = await get_settings(uid)
     rules = await load_rules(uid)
     sset = series_settings(s, rules)
+    threshold = cfg(s)["min_payout"]
+    checks = dict(zip(pairs, await asyncio.gather(*(pair_payout(uid, p) for p in pairs))))
+    eligible = [p for p in pairs if not payout_reason(checks[p], threshold)]
     by_pair, info = {}, []
     po, src = quote_po(uid) if source == "po" else (None, None)
     if source == "po" and po is None:
         return {"error": health_note(uid)}
     for p in pairs:
+        if p not in eligible:
+            info.append({"pair": p, "payout": checks[p]["payout"], "payout_source": checks[p]["source"],
+                         "error": payout_reason(checks[p], threshold)})
+            continue
         if source == "po":
             try:
                 cs = await po_history(po, p, pages)
@@ -778,16 +828,22 @@ async def run_backtest(uid: str, pairs: list, source: str, pages: int, payout: f
         else:
             cs = await stored_candles(p)
         wick = tl.has_wicks(cs)
-        info.append({"pair": p, "candles": len(cs), "with_wicks": wick, "from": iso(datetime.fromtimestamp(cs[0]["t"], timezone.utc)) if cs else None,
+        info.append({"pair": p, "payout": checks[p]["payout"], "payout_source": checks[p]["source"], "candles": len(cs), "with_wicks": wick, "from": iso(datetime.fromtimestamp(cs[0]["t"], timezone.utc)) if cs else None,
                      "to": iso(datetime.fromtimestamp(cs[-1]["t"], timezone.utc)) if cs else None,
                      "hours": round((cs[-1]["t"] - cs[0]["t"]) / 3600, 1) if cs else 0})
         if cs:
             by_pair[p] = cs
-    res = await asyncio.to_thread(tl.backtest, by_pair, rules, payout, sset["multiplier"], sset["max_overlaps"])
+    # Historical PO candles have no historical payout; use the minimum CURRENT eligible payout conservatively.
+    modeled = min((checks[p]["payout"] for p in by_pair), default=None)
+    if modeled is None:
+        return {"error": f"нет пар с выплатой >= {threshold:g}%", "pairs": info, "min_payout": threshold,
+                "note": "Исторические выплаты не сохранены; без текущей выплаты бэктест не рассчитывается."}
+    res = await asyncio.to_thread(tl.backtest, by_pair, rules, modeled / 100, sset["multiplier"], sset["max_overlaps"])
     # v2: sessions «каждую минуту» vs «только по сигналу» on the same candles (twin_learn)
-    res["sessions"] = await asyncio.to_thread(twin_learn.backtest_modes, by_pair, rules, payout, sset["multiplier"], sset["max_overlaps"])
-    res.update(pairs=info, source=source, series_settings=sset, at=iso(),
-               note="Свечи без теней (только open/close) не дают проверить правила по теням — по ним входов почти не будет." if any(not x.get("with_wicks") for x in info if x.get("candles")) else None)
+    res["sessions"] = await asyncio.to_thread(twin_learn.backtest_modes, by_pair, rules, modeled / 100, sset["multiplier"], sset["max_overlaps"])
+    res.update(pairs=info, source=source, series_settings=sset, at=iso(), payout=modeled / 100, min_payout=threshold,
+               note="Исторические выплаты не сохранены: фильтр применён к текущей выплате PO; модель использует минимальную из допущенных пар. " +
+               ("Свечи без теней (только open/close) не проверяют правила по теням." if any(not x.get("with_wicks") for x in info if x.get("candles")) else ""))
     return res
 
 
@@ -808,7 +864,10 @@ async def status(uid: str) -> dict:
             "account": label, "connected": bool(po and po.connected), "quotes_live": qpo is not None, "quote_source": src,
             "health": st.get("health") or ({"ok": qpo is not None, "note": "котировки PO доступны" if qpo else health_note(uid)}),
             "session": st.get("session"), "series": st.get("series"), "last_eval": st.get("last_eval"),
-            "pairs": c["pairs"], "pairs_auto": False, "series_settings": series_settings(s, rules),
+            "pairs": c["pairs"], "pair_payouts": dict(zip(c["pairs"], await asyncio.gather(*(pair_payout(uid, p) for p in c["pairs"])))) if qpo else
+            {p: {"payout": None, "source": None, "reason": "нет данных по выплате"} for p in c["pairs"]},
+            "min_payout": c["min_payout"], "max_payout_skips": c["max_payout_skips"],
+            "pairs_auto": False, "series_settings": series_settings(s, rules),
             "minute": {**twin_minute.settings(s, rules), "rules": twin_learn.mcfg(rules)}, "learned": rules.get("learned") or [],
             "strategy": s.get("strategy"), "session_rules": rules["session"],
             "limits": {"max_daily_loss": s.get("max_daily_loss"), "max_loss_streak": s.get("max_loss_streak"), "max_trades_per_day": s.get("max_trades_per_day")},
@@ -826,6 +885,8 @@ class TwinIn(BaseModel):
     publish_feed: Optional[bool] = None
     schedule: Optional[list[str]] = Field(None, max_length=48)
     session_pair: Optional[str] = Field(None, max_length=20)
+    min_payout: Optional[float] = Field(None, ge=50, le=100)
+    max_payout_skips: Optional[int] = Field(None, ge=1, le=30)
 
 
 async def set_twin(uid: str, body: TwinIn) -> dict:
@@ -833,6 +894,9 @@ async def set_twin(uid: str, body: TwinIn) -> dict:
     import mirror_virtual
     s = await get_settings(uid)
     cur = dict(s.get("twin_alex") or {})
+    for k in ("min_payout", "max_payout_skips"):
+        if getattr(body, k) is not None:
+            cur[k] = getattr(body, k)
     if body.pairs is not None:
         pairs = []
         for p in body.pairs:
@@ -961,15 +1025,15 @@ async def get_history(u: dict = Depends(get_current_user)):
 
 @router.get("/backtest")
 async def get_backtest(source: str = Query("stored", pattern="^(stored|po)$"), pairs: str = Query(""), pages: int = Query(3, ge=1, le=10),
-                       payout: float = Query(92, ge=1, le=100), u: dict = Depends(get_current_user)):
+                       u: dict = Depends(get_current_user)):
     """Backtest of the current rules (reads candles only, never trades). source=po pulls OHLC history from Pocket Option in the
     background: the first call starts the job, later calls return its result."""
     uid = u["user_id"]
     s = await get_settings(uid)
     plist = [p.strip() for p in pairs.split(",") if p.strip()] or cfg(s)["pairs"]
     if source == "stored":
-        return await run_backtest(uid, plist, "stored", pages, payout / 100)
-    key = (uid, ",".join(plist), pages, payout)
+        return await run_backtest(uid, plist, "stored", pages)
+    key = (uid, ",".join(plist), pages, cfg(s)["min_payout"])
     job = _bt_jobs.get(key)
     if job and job.done():
         try:
@@ -978,8 +1042,8 @@ async def get_backtest(source: str = Query("stored", pattern="^(stored|po)$"), p
             _bt_jobs.pop(key, None)
             return {"running": False, "error": f"{type(e).__name__}: {e}"[:300]}
     if not job:
-        _bt_jobs[key] = _spawn(run_backtest(uid, plist, "po", pages, payout / 100))
-    return {"running": True, "pairs": plist, "pages": pages}
+        _bt_jobs[key] = _spawn(run_backtest(uid, plist, "po", pages))
+    return {"running": True, "pairs": plist, "pages": pages, "min_payout": cfg(s)["min_payout"]}
 
 
 import twin_minute  # noqa: E402 — v2 routes (session buttons, feed) on the same router
