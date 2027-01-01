@@ -7,10 +7,13 @@
 Правила меняют только то, как понят текст; ставки, счета, лимиты и вкл/выкл торговли они не трогают.
 """
 import hashlib
+import logging
 import re
 import time
 
 import db as dbmod
+
+log = logging.getLogger("learned_rules")
 
 FIELDS = ("kind", "pair", "direction", "time", "win", "loss")
 APPLY_FIELDS = ("kind", "direction", "time", "win", "loss")  # pair corrections are recorded, never auto-applied
@@ -378,6 +381,39 @@ def current_value(sp: dict | None, field: str) -> str | None:
     return None
 
 
+def explicit_direction(text: str, field: str) -> str | None:
+    """The direction the trader wrote in words in the clause `field` is read from (head for the entry, the branch clause for
+    «зайдёт»/«не зайдёт»): call/put when only buy- or only sell-words are there, else None (nothing explicit)."""
+    c = clauses(text)
+    seg = c[field] if field in ("win", "loss") else (c["head"] or c["all"])
+    if not seg:
+        return None
+    keys = set(features(seg)["keys"])
+    if "BUY" in keys and "SELL" not in keys:
+        return "call"
+    if "SELL" in keys and "BUY" not in keys:
+        return "put"
+    return None
+
+
+def rule_direction(out: dict, field: str, v: str) -> str | None:
+    """The direction a rule value would leave for `field` (None = the value sets no direction, e.g. stop/none/time/kind)."""
+    if field == "direction":
+        return v if v in ("call", "put") else None
+    if field in ("win", "loss"):
+        if v.startswith(("dir:", "ov:")):
+            return v.split(":")[1]
+        if v in ("same", "opposite") and out.get("direction") in ("call", "put"):
+            d = out["direction"]
+            return d if v == "same" else ("put" if d == "call" else "call")
+    return None
+
+
+def blocked_note(blocked: list) -> str:
+    return "; ".join(f"правило {b['id']} не применено: {FIELD_RU[b['field']]} «{value_label(b['field'], b['to'])}» против направления, "
+                     f"написанного в сообщении ({'покупка' if b['explicit'] == 'call' else 'продажа'})" for b in blocked)
+
+
 def apply(text: str, sp: dict | None, rules: list, thr: float) -> tuple:
     """Learned rules → (new sp, fired list). Runs before the engine acts on the parse; only the reading of the text changes."""
     if not rules or not sp:
@@ -394,6 +430,12 @@ def apply(text: str, sp: dict | None, rules: list, thr: float) -> tuple:
             continue
         cur = current_value(out, field)
         if cur == r["value"] or (field == "time" and r["value"] == "shift:0"):
+            continue
+        # Safety guard: a learned rule never flips a direction the trader wrote explicitly in this very message
+        want, said = rule_direction(out, field, r["value"]), explicit_direction(text, field)
+        if want and said and want != said:
+            out.setdefault("learned_blocked", []).append({"id": r["id"], "field": field, "from": cur, "to": r["value"], "explicit": said})
+            log.info("learned rule %s blocked: %s → %s contradicts the explicit %s in %r", r["id"], field, r["value"], said, (text or "")[:120])
             continue
         if set_value(out, field, r["value"], text):
             fired.append({"id": r["id"], "field": field, "from": cur, "to": r["value"], "votes_for": r["votes_for"],

@@ -70,6 +70,13 @@ def entry_won(direction: str, color: str) -> bool:
     return (color == "green" and direction == "call") or (color == "red" and direction == "put")
 
 
+def draw_refunds(s: dict) -> bool:
+    """A tie (entry price = close price) on Pocket Option returns the stake: with draw_policy «refund_same_step» (default) the series
+    does not advance — no overlap is opened by a draw, the next entry repeats the drawn leg (same direction, same stake step);
+    «count_as_loss» keeps the older rule (a doji is «не зашла» → the plan's loss branch, overlap). See docs/DRAW_POLICY.md."""
+    return (s.get("draw_policy") or DEFAULT_SETTINGS.get("draw_policy") or "refund_same_step") != "count_as_loss"
+
+
 def series_cap(s: dict) -> int:
     """Overlaps in a row allowed in ONE Goodtrade/twin series (the trader's rule: up to 3, setting plan_series_max_overlaps).
     A series = the first entry + up to N overlaps, each only after a loss; a win ends it; after the N-th overlap also lost the series
@@ -1809,7 +1816,7 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         if ref:
             asyncio.create_task(record_result_read(uid, ref_sid, {"price": cur, "open": op, "direction": trader_dir, "color": color, "won": won, "at": iso(),
                                                                    "plan_signal_id": sig["id"]}))
-        res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'в минус'}"
+        res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'ничья (возврат ставки)' if color == 'doji' and draw_refunds(s) else 'в минус'}"
         res_txt += f" (решение: {'зайдёт' if won else 'не зайдёт'} по {cur_src} {cur}; {quote_note})"
         cur_s = await db.channel_sessions.find_one(key, {"_id": 0})
         if fut.done():
@@ -1819,6 +1826,9 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             return
         cap, depth = series_cap(s), int(cur_s.get("step") or 0)
         dec.update(series_cap=cap, series_leg_closed=depth)
+        if color == "doji" and draw_refunds(s) and not cur_s.get("series_reset"):
+            await _draw_repeat(uid, key, sig, fut, dec, cur_s, origin, day, plan_t, trader_dir, depth, res_txt, quote_note, s, ch)
+            return
         over = not won and depth >= cap and not cur_s.get("series_reset")
         if won or over:
             # Series over (win, or the last allowed overlap lost): reset before the branch is released, the entry at this boundary
@@ -1900,6 +1910,36 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
 
 
 COLOR_RU = {"green": "зелёная", "red": "красная", "doji": "доджи (открытие = закрытие, не плюс)"}
+
+
+async def _draw_repeat(uid, key, sig, fut, dec, cur_s, origin, day, plan_t, trader_dir, depth, res_txt, quote_note, s, ch) -> None:
+    """draw_policy «refund_same_step»: the drawn leg is refunded (profit 0) and repeated at this boundary — same direction, same
+    stake step (an overlap leg keeps its depth with multiplier ×1 = the same stake), the series neither advances nor ends."""
+    if trader_dir not in ("call", "put"):
+        await set_signal(sig["id"], status="skipped", decide={**dec, "draw": True}, note=f"{res_txt.capitalize()} — ничья (возврат ставки), "
+                         "направление прошлого входа неизвестно: вход не повторяем")
+        return
+    prev = cur_s.get("last_signal_id")
+    series_id = cur_s.get("series_id") or prev or sig["id"]
+    overlap = {"prev_signal_id": prev, "multiplier": 1.0, "depth": depth, "repeat_after_draw": True} if depth and prev else None
+    dec.update(draw=True, draw_policy="refund_same_step", series_leg=depth, stake_step=depth, series_id=series_id)
+    leg_txt = f"повтор перекрытия №{depth} той же ставкой" if overlap else "повтор входа базовой ставкой"
+    br = {"direction": trader_dir, "stream_open": dec.get("price"), "stream_open_source": dec.get("price_source"), "series_id": series_id,
+          "decision_quote_note": f"решение: ничья по {dec.get('price_source')} {dec.get('price')} → {leg_txt}; {quote_note}",
+          **({"overlap": overlap} if overlap else {})}
+    if not fut.done():
+        fut.set_result(br)
+    await db.channel_sessions.update_one(key, {"$set": {"step": depth, "last_signal_id": sig["id"], "last_open_price": None, "last_direction": trader_dir,
+                                                        "series_reset": False, "last_minute": plan_t, "updated_at": iso(), "series_id": series_id,
+                                                        f"executed.{day}{plan_t.replace(':', '')}": trader_dir}})
+    dir_ru = "вверх" if trader_dir == "call" else "вниз"
+    if origin.get("id"):
+        await db.signals.update_one({"id": origin["id"], **LATE_ORIGIN}, {"$set": {"note": (
+            f"Эта свеча пропущена (сообщение поздно) → вход по плану в {plan_t}: ничья прошлого входа — {leg_txt} ({dir_ru})")}})
+    await db.signals.update_one({"id": sig["id"]}, {"$set": {"decide": dec, "parsed.direction": trader_dir,
+                                                             **({"parsed.overlap": overlap} if overlap else {}),
+                                                             "note": f"Авто по плану канала: {res_txt}; ничья = возврат ставки (draw_policy refund_same_step) → "
+                                                                     f"{leg_txt} {dir_ru}, серия не продвигается"}})
 
 
 def series_over_note(cap: int, already: bool) -> str:
