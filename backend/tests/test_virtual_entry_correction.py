@@ -21,7 +21,8 @@ os.environ.setdefault("DB_NAME", "entry_correction_test")
 def load_functions(filename, names, extra=None):
     if "run_virtual" in names:  # quote-family helpers run_virtual calls since 30.12 (no Yahoo for OTC, decided series settlement)
         names = set(names) | {"non_po_ok", "is_otc", "po_family", "decided_settlement", "leg_decision"}
-        extra = {"LEG_DECISIONS": {}, "LEG_DECISION_WAIT_S": 0, "NO_PO_OTC": "нет котировок Pocket Option для OTC", **(extra or {})}
+        import result_guard  # 01.01: the last check before a closed virtual row is written
+        extra = {"LEG_DECISIONS": {}, "LEG_DECISION_WAIT_S": 0, "NO_PO_OTC": "нет котировок Pocket Option для OTC", "result_guard": result_guard, **(extra or {})}
     tree = ast.parse((ROOT / filename).read_text())
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     ns = {"datetime": datetime, "timezone": timezone, "asyncio": asyncio, **(extra or {})}
@@ -162,8 +163,10 @@ def test_shadow_uses_same_channel_correction_not_global():
 
 
 def test_broker_sync_keeps_corrected_virtual_outcome():
+    # since 01.01 the broker sync rewrites no virtual row (corrected or not): the deal's result is kept beside it as broker_result
     source = (ROOT / "engine.py").read_text()
-    assert '"entry_correction_applied": {"$in": [None, 0]}' in source
+    body = source[source.index("async def sync_virtual_to_broker"):source.index("async def overlap_amount")]
+    assert "broker_result" in body and '"result": res' not in body and "virtual_accounts" not in body
 
 
 @pytest.mark.parametrize("correction,has_history,expected", [(-8, True, -8), (-8, False, 0), (6, True, 6)])

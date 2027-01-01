@@ -191,3 +191,10 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("series_stats не подключён")
+
+try:
+    import result_repair
+    router.routes.extend(result_repair.router.routes)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("result_repair не подключён")
