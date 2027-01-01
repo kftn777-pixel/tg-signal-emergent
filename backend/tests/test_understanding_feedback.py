@@ -279,20 +279,17 @@ def test_cards_published_for_every_message_and_trading_never_waits(replay, monke
 
 
 def test_learned_rule_overrides_parser_and_is_audited(replay):
-    # the user marked earlier: «если сделка зайдёт, в … продадим» here means «вверх»; a different time must not matter
+    # the user marked earlier: «если сделка зайдёт, в … продадим» here means «вверх». Since 01.01 the safety guard keeps the direction
+    # the trader wrote in the message («продадим» = вниз): the rule is not applied and the row says so (🛡 audit)
     r = replay(lambda: _prime_rule(_SIM[0], "Если сделка зайдёт, в 15:31 продадим, если сделка не зайдёт, в 15:31 перекрытие покупка", "win", "dir:call"))
     msg = r.by_text[SESSION_1221[2][1]]
-    assert msg["understanding_sp"]["plan_win"] == {"time": "09:31", "direction": "call"}
+    assert msg["understanding_sp"]["plan_win"] == {"time": "09:31", "direction": "put"}
     assert msg["understanding_base"]["plan_win"] == {"time": "09:31", "direction": "put"}
-    rid = msg["learned_rules"][0]["id"]
-    assert rid.startswith("LR-") and rid in msg["note"] and "голоса 1 за / 0 против" in msg["note"]
-    # the next message with the same meaning («зайдёт → продадим», 09:32) is read the same way; its plan row carries the audit
-    nxt = r.by_text[SESSION_1221[3][1]]
-    assert nxt["understanding_sp"]["plan_win"]["direction"] == "call" and nxt["learned_rules"][0]["id"] == rid
+    blocked = msg["learned_blocked"][0]
+    assert blocked["id"].startswith("LR-") and blocked["explicit"] == "put" and f"🛡 правило {blocked['id']} не применено" in msg["note"]
+    assert not msg.get("learned_rules")
     plan = next(d for d in r.docs.values() if d["text"].startswith("[план 09:32"))
-    assert "зайдёт → вверх" in plan["text"] and rid in (plan.get("note") or "") and plan["learned_rules"][0]["id"] == rid
-    rule = run(_SIM[0].db.learned_rules.find_one({"id": rid}, {"_id": 0}))
-    assert rule["fired_count"] >= 1
+    assert "зайдёт → вниз" in plan["text"]
 
 
 def test_kill_switch_off_means_no_rule_in_parser(replay, monkeypatch):
@@ -454,7 +451,12 @@ def test_cards_for_announce_and_first_entry_warning_from_main_18():
     assert uf.build_card(sig("Будем заходить на продажу"))["kind"] == "first_warning"
     # a learned direction rule applies to the advance warning too; a «не сигнал» rule never drops a session announcement
     rules = [{"id": "LR-t1", "field": "direction", "keys": lr.signature("direction", "в 17:04 откроем покупку")["keys"],
-              "filler": lr.signature("direction", "в 17:04 откроем покупку")["filler"], "value": "put", "votes_for": 2, "votes_against": 1}]
+              "filler": lr.signature("direction", "в 17:04 откроем покупку")["filler"], "value": "put", "votes_for": 2, "votes_against": 1},
+             {"id": "LR-t0", "field": "direction", "keys": lr.signature("direction", "в 17:04 будем заходить")["keys"],
+              "filler": lr.signature("direction", "в 17:04 будем заходить")["filler"], "value": "put", "votes_for": 2, "votes_against": 1}]
+    sp, fired = lr.apply("в 09:10 будем заходить", {"type": "first_plan", "direction": "call", "time": "09:10"}, rules, 0.5)
+    assert sp["direction"] == "put" and fired[0]["id"] == "LR-t0"
+    # …but never against a direction written in the same message (safety guard, 01.01): blocked with an audit entry
     sp, fired = lr.apply("в 09:10 откроем покупку", {"type": "first_plan", "direction": "call", "time": "09:10"}, rules, 0.5)
-    assert sp["direction"] == "put" and fired[0]["id"] == "LR-t1"
+    assert sp["direction"] == "call" and not fired and sp["learned_blocked"][0]["id"] == "LR-t1"
     assert "start" in uf.NOT_SIGNAL_KEEPS

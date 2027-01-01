@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
     "max_daily_loss": 50.0,
     "max_overlaps": 2,
     "plan_series_max_overlaps": 3,
+    "draw_policy": "refund_same_step",
     "first_entry_late_po": False,
     "allow_non_po_quotes_for_otc": False,
     "notify_pocket": True,

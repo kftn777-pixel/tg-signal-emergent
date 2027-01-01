@@ -58,7 +58,7 @@ def test_candle_colour_semantics():
     (BUY, -1, "loss", "call", True),   # BUY + red   = loss → «если не зайдёт» → перекрытие покупка
     (SELL, -1, "win", "call", False),  # SELL + red  = win  → купим
     (SELL, 1, "loss", "put", True),    # SELL + green = loss → перекрытие продажа
-    (BUY, 0, "loss", "call", True),    # doji = not won
+    (BUY, 0, "loss", "call", False),   # doji = not won; draw_policy refund_same_step: the same buy again, no overlap (DRAW_POLICY.md)
 ], ids=["buy-green-win", "buy-red-loss", "sell-red-win", "sell-green-loss", "doji-not-won"])
 def test_branch_from_candle_colour_and_text_directions(sim, text, move, branch, direction, overlap):
     moves(sim, m46=0 if move == 0 else 1, m47=move)
