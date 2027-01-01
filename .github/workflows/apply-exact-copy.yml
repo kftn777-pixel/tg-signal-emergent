@@ -1,0 +1,26 @@
+name: apply-exact-copy
+on:
+  push:
+    branches: [fix/exact-copy]
+    paths: ['.github/workflows/apply-exact-copy.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/exact-copy
+      - name: Apply archive
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/c11819de1d22466d80ad327e7ab92c08_exact_copy.tgz
+          SHA: f1dd4100c9444f92fafbfaf4bcf04ee36fc8e2418628d8b6c04a383afd893bf3
+        run: |
+          curl -fsSL "$URL" -o /tmp/u.tgz
+          echo "$SHA  /tmp/u.tgz" | sha256sum -c -
+          tar -xzf /tmp/u.tgz -C .
+          git rm -q .github/workflows/apply-exact-copy.yml
+          git add -A
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Exact copy: draw refunds the stake and repeats the same step; learned rules never flip a written direction; exactness score after each session; calibration report'
+          git push origin HEAD:fix/exact-copy
