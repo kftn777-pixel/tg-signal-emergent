@@ -1,0 +1,27 @@
+name: apply-result-repair-rollback
+on:
+  push:
+    branches: [fix/result-repair-rollback]
+    paths: ['.github/workflows/apply-result-repair-rollback.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/result-repair-rollback
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/46f3bf33fdbe41f4bec7e83c2973349d_result_repair_rollback.tgz
+          SHA: 549c6c5fd64e735a7cdd4800f0de913daa9877ac45f030a7a51a036d19f88cc9
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/rr.tgz
+          echo "$SHA  /tmp/rr.tgz" | sha256sum -c -
+          tar -xzf /tmp/rr.tgz -C .
+          git rm -q .github/workflows/apply-result-repair-rollback.yml
+          git add backend/result_repair.py backend/tests/test_result_repair_rollback_0101.py docs/RESULT_CONSISTENCY.md
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'result-repair: full snapshot before apply, repair_run_id, idempotent rollback, dry run full=1'
+          git push origin HEAD:fix/result-repair-rollback
