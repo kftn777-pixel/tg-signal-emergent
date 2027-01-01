@@ -20,5 +20,6 @@
 
 ## Прочее
 - Ничья: `docs/DRAW_POLICY.md` (`draw_policy`, по умолчанию `refund_same_step`).
+- Ветка плана по итогу брокера: `docs/PLAN_BRANCH.md` (`plan_branch_source`, по умолчанию `quote`).
 - Правила «Что я понял» не могут развернуть направление, написанное в том же сообщении (вход или ветка «зайдёт»/«не зайдёт»):
   `learned_rules.explicit_direction`, запрет с пометкой 🛡 в заметке сигнала (`learned_blocked`).

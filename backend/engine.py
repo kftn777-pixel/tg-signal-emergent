@@ -12,6 +12,7 @@ from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX, PAIR_
 from session_parser import parse_session, parse_report, parse_shot_caption, CAP_PAIR
 from hub import po_for, tg_for
 from auth import access_info
+import plan_branch
 import prices
 import result_guard
 import volatility
@@ -1415,8 +1416,10 @@ def entry_lead() -> float:
     return ENTRY_BEFORE_CLOSE_S + min(max(0.0, est), ENTRY_WINDOW_S[1] - ENTRY_BEFORE_CLOSE_S - 0.1)
 
 
-def in_entry_window(close_at: float, at: float) -> bool:
-    return ENTRY_WINDOW_S[0] - 1e-6 <= close_at - at <= ENTRY_WINDOW_S[1] + 1e-6
+def in_entry_window(close_at: float, at: float, late_s: float = 0.0) -> bool:
+    """late_s > 0: a broker-decided plan entry (plan_branch_source «broker») may leave up to late_s after the close."""
+    lo = -late_s if late_s else ENTRY_WINDOW_S[0]
+    return lo - 1e-6 <= close_at - at <= ENTRY_WINDOW_S[1] + 1e-6
 
 
 def plan_time(sp: dict) -> str | None:
@@ -1816,8 +1819,11 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         if ref:
             asyncio.create_task(record_result_read(uid, ref_sid, {"price": cur, "open": op, "direction": trader_dir, "color": color, "won": won, "at": iso(),
                                                                    "plan_signal_id": sig["id"]}))
-        res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'ничья (возврат ставки)' if color == 'doji' and draw_refunds(s) else 'в минус'}"
+        draw = color == "doji"
+        res_txt = f"свеча {COLOR_RU[color]} → прошлый вход {'в плюс' if won else 'ничья (возврат ставки)' if draw and draw_refunds(s) else 'в минус'}"
         res_txt += f" (решение: {'зайдёт' if won else 'не зайдёт'} по {cur_src} {cur}; {quote_note})"
+        if plan_branch.source(s) == "broker":
+            won, draw, res_txt = await broker_branch(uid, ref_sid, t_ts, dec, won, draw, res_txt, s)
         cur_s = await db.channel_sessions.find_one(key, {"_id": 0})
         if fut.done():
             return  # cancelled by close_series (pair change / session end), the reason is already on the row
@@ -1826,7 +1832,7 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
             return
         cap, depth = series_cap(s), int(cur_s.get("step") or 0)
         dec.update(series_cap=cap, series_leg_closed=depth)
-        if color == "doji" and draw_refunds(s) and not cur_s.get("series_reset"):
+        if draw and draw_refunds(s) and not cur_s.get("series_reset"):
             await _draw_repeat(uid, key, sig, fut, dec, cur_s, origin, day, plan_t, trader_dir, depth, res_txt, quote_note, s, ch)
             return
         over = not won and depth >= cap and not cur_s.get("series_reset")
@@ -1885,8 +1891,8 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
         dec.update(series_leg=step, stake_step=step, series_id=series_id, **({"multiplier": mult} if step else {}))
         leg_txt = f"перекрытие №{step} ×{mult:g}" if step else "новая сделка, базовая ставка"
         br = {"direction": plan["direction"], "stream_open": cur, "stream_open_source": cur_src, "series_id": series_id,
-              "decision_quote_note": f"решение: {'зайдёт' if won else 'не зайдёт'} по {cur_src} {cur} → {leg_txt}; {quote_note}",
-              **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": mult, "depth": step}}
+              "decision_quote_note": f"решение: {'зайдёт' if won else 'не зайдёт'} по {dec_by(dec, cur_src, cur)} → {leg_txt}; {quote_note}",
+              **late_entry(dec), **({"overlap": {"prev_signal_id": cur_s["last_signal_id"], "multiplier": mult, "depth": step}}
                  if plan.get("overlap") and cur_s.get("last_signal_id") else {})}
         if not fut.done():
             fut.set_result(br)  # release the waiting trade FIRST — bookkeeping must not delay the entry
@@ -1912,6 +1918,45 @@ async def run_plan_candle(uid, key, gen, sp, s, ch, origin) -> None:
 COLOR_RU = {"green": "зелёная", "red": "красная", "doji": "доджи (открытие = закрытие, не плюс)"}
 
 
+async def broker_branch(uid, ref_sid, close_at, dec, won, draw, res_txt, s):
+    """plan_branch_source «broker»: the branch follows the broker's result of the previous leg's PO deal (DEMO/REAL); without it
+    in time (plan_branch.wait_result) the quote decision stays, with a note. The quote decision is kept on the row for comparison."""
+    got = await plan_branch.wait_result(db, uid, ref_sid, close_at, time.time)
+    dec["branch_broker"] = got
+    if got.get("waited_s"):
+        dec["entry_late_s"] = plan_branch.ENTRY_LATEST_S  # the entry waited past its usual moment: it may leave up to :00.5
+    if got["state"] != "result":
+        why = plan_branch.fallback_note(got)
+        dec.update(branch_source="quote", branch_fallback=why)
+        return won, draw, f"{res_txt}; {why}"
+    quote_res = dec["decision_result"]
+    res = got["result"]
+    won, draw = res == "win", res == "draw"
+    dec.update(branch_source="broker", branch="win" if won else "loss", broker_result=res, quote_result=quote_res,
+               broker_vs_quote="совпадает" if ("draw" if quote_res == "doji" else quote_res) == res else "расходится")
+    acc = plan_branch.ACCOUNT_RU.get(got.get("account"), got.get("account") or "PO")
+    txt = (f"итог брокера PO {acc}: {plan_branch.RESULT_RU[res]} → прошлый вход "
+           f"{'в плюс' if won else 'ничья (возврат ставки)' if draw and draw_refunds(s) else 'в минус'} "
+           f"(ветка по итогу брокера, пришёл {got['at_after_close_s']:+.2f} с от закрытия свечи; котировка {dec.get('price_source')} "
+           f"{dec.get('price')}: {dec.get('decision_result')} — {dec['broker_vs_quote']})")
+    return won, draw, txt
+
+
+def dec_by(dec: dict, cur_src, cur) -> str:
+    """What picked the branch, for the signal's final note (plan_branch_source «broker»: the broker's result or the fallback reason)."""
+    if dec.get("branch_source") == "broker":
+        got = dec["branch_broker"]
+        return (f"итогу брокера PO {plan_branch.ACCOUNT_RU.get(got.get('account'), 'PO')} ({plan_branch.RESULT_RU[dec['broker_result']]}, "
+                f"{got['at_after_close_s']:+.2f} с от закрытия свечи; котировка {cur_src} {cur}: {dec['quote_result']} — {dec['broker_vs_quote']})")
+    if dec.get("branch_fallback"):
+        return f"{cur_src} {cur} ({dec['branch_fallback']})"
+    return f"{cur_src} {cur}"
+
+
+def late_entry(dec: dict) -> dict:
+    return {"entry_late_s": dec["entry_late_s"]} if dec.get("entry_late_s") else {}
+
+
 async def _draw_repeat(uid, key, sig, fut, dec, cur_s, origin, day, plan_t, trader_dir, depth, res_txt, quote_note, s, ch) -> None:
     """draw_policy «refund_same_step»: the drawn leg is refunded (profit 0) and repeated at this boundary — same direction, same
     stake step (an overlap leg keeps its depth with multiplier ×1 = the same stake), the series neither advances nor ends."""
@@ -1925,8 +1970,8 @@ async def _draw_repeat(uid, key, sig, fut, dec, cur_s, origin, day, plan_t, trad
     dec.update(draw=True, draw_policy="refund_same_step", series_leg=depth, stake_step=depth, series_id=series_id)
     leg_txt = f"повтор перекрытия №{depth} той же ставкой" if overlap else "повтор входа базовой ставкой"
     br = {"direction": trader_dir, "stream_open": dec.get("price"), "stream_open_source": dec.get("price_source"), "series_id": series_id,
-          "decision_quote_note": f"решение: ничья по {dec.get('price_source')} {dec.get('price')} → {leg_txt}; {quote_note}",
-          **({"overlap": overlap} if overlap else {})}
+          "decision_quote_note": f"решение: ничья по {dec_by(dec, dec.get('price_source'), dec.get('price'))} → {leg_txt}; {quote_note}",
+          **late_entry(dec), **({"overlap": overlap} if overlap else {})}
     if not fut.done():
         fut.set_result(br)
     await db.channel_sessions.update_one(key, {"$set": {"step": depth, "last_signal_id": sig["id"], "last_open_price": None, "last_direction": trader_dir,
@@ -2509,9 +2554,11 @@ async def po_mirror_entry(ctx: dict, p: dict) -> dict:
         op, src = await leg_open()
         return {"t_open": e["sent"], "open_p": op, "src": src, "po_trade": e["trade_id"]}
     missed = await db.trades.find_one({"user_id": ctx["uid"], "signal_id": ctx["sig_id"], "kind": "pocket", "error": {"$regex": "не успели в окно"}}, {"_id": 1})
-    if missed or (p.get("close_at") and not in_entry_window(p["close_at"], t_fire)):
+    if missed or (p.get("close_at") and not in_entry_window(p["close_at"], t_fire, p.get("entry_late_s") or 0.0)):
         live.cancel()
-        return {"skip": f"Виртуально: не успели в окно {ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи — свеча пропущена"}
+        window = (f"до +{p['entry_late_s']:g} с после закрытия свечи (ветка по итогу брокера)" if p.get("entry_late_s")
+                  else f"{ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи")
+        return {"skip": f"Виртуально: не успели в окно {window} — свеча пропущена"}
     op, src = await leg_open()
     return {"t_open": t_fire, "open_p": op, "src": src}
 
@@ -2760,12 +2807,15 @@ async def run_real(ctx: dict, p: dict, s: dict):
             sent = time.time()
             timing = {}
             if p.get("close_at"):
-                _SEND_LAG.append(round(max(0.0, sent - p["fire_at"]), 3))
-                del _SEND_LAG[:-20]
+                if not p.get("entry_late_s"):  # a wait for the broker's result is not send lag
+                    _SEND_LAG.append(round(max(0.0, sent - p["fire_at"]), 3))
+                    del _SEND_LAG[:-20]
                 timing = {"sent_at": datetime.fromtimestamp(sent, timezone.utc).isoformat(), "s_before_close": round(p["close_at"] - sent, 3)}
-                if not in_entry_window(p["close_at"], sent):
+                if not in_entry_window(p["close_at"], sent, p.get("entry_late_s") or 0.0):
                     await db.trades.update_one({"id": t["id"]}, {"$set": timing})
-                    raise PlacementPaused(f"не успели в окно {ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи "
+                    window = (f"до +{p['entry_late_s']:g} с после закрытия свечи (ветка по итогу брокера)" if p.get("entry_late_s")
+                                  else f"{ENTRY_WINDOW_S[0]:g}–{ENTRY_WINDOW_S[1]:g} с до закрытия свечи")
+                    raise PlacementPaused(f"не успели в окно {window} "
                                           f"(осталось {p['close_at'] - sent:.2f} с) — свеча пропущена, в середине минуты не входим")
             trade_id = await place_any(po, p, amount, t["id"])
             placed_at = iso()
@@ -2805,6 +2855,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
     await db.trades.update_one({"id": t["id"]}, {"$set": upd})
     try:
         r = await po.check_win(trade_id, p["expiry_seconds"] + 90)
+        from plan_branch import note_result
+        note_result(trade_id, r)  # the next plan branch (plan_branch_source «broker») may be waiting for this result
     except Exception as e:
         await db.trades.update_one({"id": t["id"]}, {"$set": {"status": "error", "error": str(e), "closed_at": iso()}})
         return f"Pocket Option: результат не получен — {e}"
