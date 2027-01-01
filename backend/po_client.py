@@ -2,6 +2,7 @@ import asyncio
 import time
 import logging
 from BinaryOptionsToolsV2.pocketoption import PocketOptionAsync
+from plan_branch import note_result
 
 log = logging.getLogger("pocket")
 
@@ -176,6 +177,7 @@ class PocketManager:
 
     async def check_win(self, trade_id: str, timeout: int) -> dict:
         result = dict(await self.client.check_win(trade_id, timeout_seconds=timeout))
+        note_result(trade_id, result)  # before the slower DEMO price read: the next plan branch may be waiting for it
         if self.account == "demo" and self.is_demo is True and self.uid:
             try:
                 from db import db
