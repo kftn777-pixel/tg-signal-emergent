@@ -334,6 +334,8 @@ async def plan_report(uid: str, log_id: str, tz_name: str = "Europe/Moscow") -> 
         summ += trader_match.report_lines(await trader_match.session_match(uid, ids, tz_name))
     except Exception as e:  # noqa: BLE001 — the match section must not break the report
         log.warning("trader match section: %s", type(e).__name__)
+    import exactness
+    summ += await exactness.report_section(uid, ids, tz_name)
     if any(x.get("vision_quota") for x in sigs):
         summ.append("⚠️ Распознавание картинок было недоступно: у ключа OpenAI закончились кредиты (ошибка 429 «no credits remaining»). "
                     "Пополните баланс OpenAI (platform.openai.com → Billing) или задайте другой провайдер; карточку «Торговый сигнал» бот читает "

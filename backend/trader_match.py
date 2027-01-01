@@ -204,7 +204,9 @@ async def recent(channel_id: int = Query(-1003659359280), sessions: int = Query(
         m = await session_match(uid, chain, tz)
         if not m["legs"]:
             continue
-        out.append({"started_at": lg.get("started_at"), "asset": lg.get("asset"), **m})
+        import exactness
+        out.append({"started_at": lg.get("started_at"), "asset": lg.get("asset"), **m,
+                    "exactness": lg.get("exactness") or await exactness.session_score(uid, chain, tz, store=False)})
         for acc, _ in ACCOUNTS:
             a = m["accounts"][acc]
             tot[acc][0] += a["won_series_matched"]

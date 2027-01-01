@@ -381,6 +381,7 @@ def wrapped_parse_session(text: str):
     ctx["base"] = copy.deepcopy(sp)
     if ctx["rules"] and sp:
         sp2, fired = lr.apply(text, sp, ctx["rules"], ctx["thr"])
+        ctx.setdefault("blocked", []).extend(b for b in (sp2 or {}).get("learned_blocked") or [] if b not in ctx["blocked"])
         if fired:
             known = {f["id"] for f in ctx["fired"]}
             ctx["fired"].extend(f for f in fired if f["id"] not in known)
@@ -396,6 +397,11 @@ async def wrapped_set_signal(sig_id: str, **fields) -> None:
         if tag not in fields["note"]:
             fields["note"] = f"{fields['note']} · {tag}" if fields["note"] else tag
         fields.setdefault("learned_rules", ctx["fired"])
+    if ctx and ctx.get("blocked") and isinstance(fields.get("note"), str):
+        tag = "🛡 " + lr.blocked_note(ctx["blocked"])
+        if tag not in fields["note"]:
+            fields["note"] = f"{fields['note']} · {tag}" if fields["note"] else tag
+        fields.setdefault("learned_blocked", ctx["blocked"])
     return await _orig["set_signal"](sig_id, **fields)
 
 
