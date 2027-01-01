@@ -1,0 +1,28 @@
+name: apply-twin-min-payout
+on:
+  push:
+    branches: [feat/twin-min-payout]
+    paths: ['.github/workflows/apply-twin-min-payout.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/twin-min-payout
+      - name: Install verified payout gate files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/46053776481f460ab25cfe1a41f05e4d_twin-min-payout-files.tgz
+          SHA: 6be436ef2fe823c28a664f167879b659628bd5d2b655ef9c2db6746121bce217
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/twin-min-payout-files.tgz
+          echo "$SHA  /tmp/twin-min-payout-files.tgz" | sha256sum -c -
+          tar -xzf /tmp/twin-min-payout-files.tgz -C .
+          git rm -q .github/workflows/apply-twin-min-payout.yml
+          git add backend/twin_alex.py backend/twin_minute.py backend/tests/test_twin_payout.py frontend/src/components/TwinAlex.jsx frontend/src/components/TwinSession.jsx
+          git diff --cached --check
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Twin: require current Pocket Option payout at least 90 percent'
+          git push origin HEAD:feat/twin-min-payout
