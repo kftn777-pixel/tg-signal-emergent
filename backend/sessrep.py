@@ -358,3 +358,16 @@ async def plan_report_later(uid: str, log_id: str, delay: float = REPORT_DELAY_S
             await engine.send_tg(uid, part, translate=False)
     except Exception as e:
         log.warning("plan session report %s: %s", log_id, e)
+    try:
+        import session_chart
+        session_chart.spawn_after(uid, log_id)
+    except Exception as e:  # noqa: BLE001 — the chart report never touches the session close
+        log.warning("session chart %s: %s", log_id, type(e).__name__)
+
+
+# График сессии и таблица сравнения (session_chart.py): эндпоинты /api/sessions/{id}/chart.png … на этом же router
+try:
+    import session_chart as _session_chart
+    router.routes.extend(_session_chart.router.routes)
+except Exception:  # noqa: BLE001
+    log.exception("session_chart не подключён")
