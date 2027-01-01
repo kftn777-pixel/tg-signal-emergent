@@ -1,0 +1,24 @@
+name: merge-main-session-chart
+on:
+  push:
+    branches: [feat/session-chart-report]
+    paths: ['.github/workflows/merge-main-session-chart.yml']
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/session-chart-report
+          fetch-depth: 0
+      - name: Merge main
+        run: |
+          git config user.name wingman
+          git config user.email wingman@users.noreply.github.com
+          git rm -q .github/workflows/merge-main-session-chart.yml
+          git commit -q -m 'remove temporary workflow'
+          git fetch origin main
+          git merge --no-edit origin/main
+          git push origin HEAD:feat/session-chart-report
