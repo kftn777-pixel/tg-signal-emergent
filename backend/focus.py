@@ -206,3 +206,12 @@ try:
 except Exception:  # noqa: BLE001
     import logging
     logging.getLogger("focus").exception("result_repair не подключён")
+
+try:
+    import account_branch
+    account_branch.install()
+    router.routes.extend(account_branch.router.routes)
+    router.add_event_handler("startup", account_branch.startup)
+except Exception:  # noqa: BLE001
+    import logging
+    logging.getLogger("focus").exception("account_branch не подключён")

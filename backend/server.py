@@ -28,6 +28,7 @@ from volatility import router as volatility_router, zone_loop, sample_loop
 from special import router as special_router
 import elog
 import cluster
+import account_branch
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -835,12 +836,12 @@ def summarize(rows: list) -> dict:
 
 
 @api.get("/stats")
-async def stats(u: dict = Depends(get_current_user)):
+async def stats(branch: str = Query(account_branch.GOODTRADE, pattern="^(goodtrade|twin|sim)$"), u: dict = Depends(get_current_user)):
     uid = uid_of(u)
     s = await get_settings(uid)
-    accounts = {a["strategy"]: a for a in await db.virtual_accounts.find({"user_id": uid}, {"_id": 0}).to_list(10)}
+    accounts = {a["strategy"]: a for a in await db[account_branch.coll_name("virtual_accounts", branch)].find({"user_id": uid}, {"_id": 0}).to_list(10)}
     reset = s.get("virtual_reset_at")
-    vq = {"user_id": uid, "kind": "virtual", **({"$or": [{"opened_at": {"$gte": reset}}, {"closed_at": {"$gte": reset}}]} if reset else {})}
+    vq = {"user_id": uid, "kind": "virtual", **account_branch.account_q(branch), **({"$or": [{"opened_at": {"$gte": reset}}, {"closed_at": {"$gte": reset}}]} if reset else {})}
     all_vrows = (await db.trades.find(vq, {"_id": 0}).sort("closed_at", -1).to_list(6000))[::-1]
     shadow_rows = [r for r in all_vrows if r.get("strategy") == engine.REAL_SHADOW_STRATEGY]
     vrows = [r for r in all_vrows if r.get("strategy") in STRATEGIES]

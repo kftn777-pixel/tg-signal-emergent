@@ -62,6 +62,38 @@ function StratCard({ k, d, start }) {
   );
 }
 
+const BRANCHES = [["goodtrade", "GOODTRADE"], ["twin", "Двойник"], ["sim", "Симуляция"]];
+
+// Separate virtual accounts per branch: GOODTRADE (default, from /stats), the ALEXGOODTRADE twin and the test-channel simulation.
+function BranchCards({ stats, start }) {
+  const [branch, setBranch] = useState("goodtrade");
+  const [data, setData] = useState(null);
+  const own = branch === "goodtrade";
+  useEffect(() => {
+    if (own) return undefined;
+    let active = true;
+    api.get(`/account-branches?branch=${branch}`).then((r) => { if (active) setData(r.data); }).catch(() => {});
+    return () => { active = false; };
+  }, [branch, own, stats]);
+  const rows = own ? stats?.strategies : data?.id === branch ? data.strategies : null;
+  const base = own ? start : data?.start_balance ?? start;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1 mb-2" data-testid="account-branch-switch">
+        <span className="text-[10px] font-mono text-zinc-500 mr-1">Счета ветки:</span>
+        {BRANCHES.map(([id, label]) => (
+          <button key={id} type="button" data-testid={`account-branch-${id}`} onClick={() => setBranch(id)}
+            className={`h-6 px-2 text-[10px] font-mono border ${branch === id ? "border-[#00E676] text-[#00E676]" : "border-zinc-800 text-zinc-400 hover:text-zinc-100"}`}>{label}</button>
+        ))}
+        {!own && <span className="text-[10px] text-zinc-500 ml-1" data-testid="account-branch-note">отдельный виртуальный счёт ветки · график ниже — GOODTRADE</span>}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
+        {Object.keys(STRATEGY_LABELS).map((k) => <StratCard key={k} k={k} d={rows?.[k]} start={base} />)}
+      </div>
+    </>
+  );
+}
+
 function RealShadowCard({ data }) {
   const profit = data?.profit ?? 0;
   const positive = profit >= 0;
@@ -151,9 +183,7 @@ export default function VirtualDemo({ stats, settings, refresh }) {
       right={<Button data-testid="virtual-reset-btn" onClick={reset} className={`${btnGhost} h-7`}><RotateCcw size={12} className="mr-1" /> Сброс</Button>}
     >
       <p className="text-[11px] text-zinc-400 mb-3">Каждый сигнал проигрывается сразу по всем пяти стратегиям на виртуальных счетах (без реальных денег). Точные котировки (включая OTC) берутся из Pocket Option после подключения; без него — приблизительные рыночные цены.</p>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
-        {Object.keys(STRATEGY_LABELS).map((k) => <StratCard key={k} k={k} d={stats?.strategies?.[k]} start={start} />)}
-      </div>
+      <BranchCards stats={stats} start={start} />
       <div className="mb-3"><RealShadowCard data={stats?.real_shadow} /></div>
       <div data-testid="otc-stop" className={`border p-2 mb-3 ${stopOn ? "border-red-500/40 bg-red-500/5" : "border-zinc-800"}`}>
         <div className="flex flex-wrap items-center gap-2 text-xs">
