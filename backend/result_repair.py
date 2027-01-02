@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 
+import account_branch
 import result_guard
 from auth import require_admin
 from db import db, get_settings, iso
@@ -36,7 +37,8 @@ SHADOW = "real_shadow"
 FIELDS = {"_id": 0, "id": 1, "user_id": 1, "kind": 1, "status": 1, "strategy": 1, "shadow": 1, "channel": 1, "channel_id": 1, "asset": 1,
           "direction": 1, "amount": 1, "payout": 1, "open_price": 1, "close_price": 1, "result": 1, "profit": 1, "opened_at": 1,
           "closed_at": 1, "price_source": 1, "close_price_source": 1, "open_price_source": 1, "broker_synced": 1, "result_source": 1,
-          "overlap": 1, "mg_step": 1, "series_leg": 1, "signal_id": 1, "balance_after": 1}
+          "overlap": 1, "mg_step": 1, "series_leg": 1, "signal_id": 1, "balance_after": 1, "branch": 1,
+          "branch_migrated": 1}
 
 
 def _is_shadow(t: dict) -> bool:
@@ -44,9 +46,10 @@ def _is_shadow(t: dict) -> bool:
 
 
 def _account(t: dict):
+    b = account_branch.account_of(t)
     if _is_shadow(t):
-        return db.real_shadow_accounts, {"user_id": t["user_id"]}
-    return db.virtual_accounts, {"user_id": t["user_id"], "strategy": t["strategy"]}
+        return db[account_branch.coll_name("real_shadow_accounts", b)], {"user_id": t["user_id"]}
+    return db[account_branch.coll_name("virtual_accounts", b)], {"user_id": t["user_id"], "strategy": t["strategy"]}
 
 
 def balance_followed(t: dict) -> bool:
@@ -65,7 +68,8 @@ def change_for(t: dict) -> Optional[dict]:
             "asset": t.get("asset"), "direction": t.get("direction"), "opened_at": t.get("opened_at"), "closed_at": t.get("closed_at"),
             "open_price": t.get("open_price"), "close_price": t.get("close_price"), "was": t.get("result"), "was_profit": t.get("profit"),
             "result": want, "profit": profit, "balance_delta": delta, "source": t.get("close_price_source") or t.get("price_source"),
-            "broker_synced": bool(t.get("broker_synced")), "overlap": bool(t.get("overlap")), "mg_step": t.get("mg_step")}
+            "broker_synced": bool(t.get("broker_synced")), "overlap": bool(t.get("overlap")), "mg_step": t.get("mg_step"),
+            "account_ns": account_branch.account_of(t)}
 
 
 async def fix_row(t: dict, where: str, extra: Optional[dict] = None) -> Optional[dict]:
@@ -105,7 +109,7 @@ def report(changes: list, scanned_users: Optional[str] = None, samples: int = 50
     by = lambda f: dict(Counter(f(c) for c in changes).most_common())  # noqa: E731
     acc = defaultdict(float)
     for c in changes:
-        acc[f"{c['user_id']}:{SHADOW if c['shadow'] else c['strategy']}"] += c["balance_delta"]
+        acc[_key(c)] += c["balance_delta"]
     return {"affected": len(changes), "user": scanned_users, "first_opened_at": changes[0]["opened_at"] if changes else None,
             "last_opened_at": changes[-1]["opened_at"] if changes else None,
             "by_user": by(lambda c: c["user_id"]), "by_strategy": by(lambda c: c["strategy"]), "by_channel": by(lambda c: c["channel"]),
@@ -131,18 +135,25 @@ class RepairConflict(Exception):
     pass
 
 
+def _branch(c: dict) -> str:
+    return c.get("account_ns") or account_branch.GOODTRADE
+
+
 def _key(c: dict) -> str:
-    return f"{c['user_id']}:{SHADOW if c['shadow'] else c['strategy']}"
+    b = _branch(c)
+    return f"{c['user_id']}:{'' if b == account_branch.GOODTRADE else b + ':'}{SHADOW if c['shadow'] else c['strategy']}"
 
 
 def _acc_where(c: dict):
+    b = _branch(c)
     if c["shadow"]:
-        return "real_shadow_accounts", {"user_id": c["user_id"]}
-    return "virtual_accounts", {"user_id": c["user_id"], "strategy": c["strategy"]}
+        return account_branch.coll_name("real_shadow_accounts", b), {"user_id": c["user_id"]}
+    return account_branch.coll_name("virtual_accounts", b), {"user_id": c["user_id"], "strategy": c["strategy"]}
 
 
 def _later_query(c: dict, after: str) -> dict:
-    q = {"user_id": c["user_id"], "kind": "virtual", "status": "closed", "closed_at": {"$gt": after}, "balance_after": {"$ne": None}}
+    q = {"user_id": c["user_id"], "kind": "virtual", "status": "closed", "closed_at": {"$gt": after}, "balance_after": {"$ne": None},
+         **account_branch.account_q(_branch(c))}
     q.update({"shadow": True} if c["shadow"] else {"strategy": c["strategy"], "shadow": {"$ne": True}})
     return q
 
@@ -189,7 +200,7 @@ async def _mg_plan(cs: list) -> Optional[int]:
         return None
     c0 = cands[0]
     last = await db.trades.find_one({"user_id": c0["user_id"], "kind": "virtual", "strategy": c0["strategy"], "status": "closed",
-                                     "overlap": {"$ne": True}}, {"_id": 0, "id": 1}, sort=[("opened_at", -1)])
+                                     "overlap": {"$ne": True}, **account_branch.account_q(_branch(c0))}, {"_id": 0, "id": 1}, sort=[("opened_at", -1)])
     hit = next((c for c in cands if last and c["id"] == last["id"]), None)
     if not hit:
         return None
