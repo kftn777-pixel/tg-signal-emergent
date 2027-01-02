@@ -1,0 +1,27 @@
+name: apply-mg-fix
+on:
+  push:
+    branches: [fix/martingale-direction]
+    paths: ['.github/workflows/apply-mg-fix.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/martingale-direction
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/1491f39c23ef4f1c80786119f9b6fe26_mg_fix.tgz
+          SHA: b3d66f578a2adefbdaf8ffe7a4fdc96b9f05607849d12ef46a7a246ede171ec0
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/mg.tgz
+          echo "$SHA  /tmp/mg.tgz" | sha256sum -c -
+          tar -xzf /tmp/mg.tgz -C .
+          git rm -q .github/workflows/apply-mg-fix.yml
+          git add backend/engine.py backend/real_shadow.py backend/test_session.py backend/mg_rule.py backend/tests/test_test_session.py backend/tests/test_martingale_direction_0102.py docs/MARTINGALE.md
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Мартингейл: проигрыш → ставка ×множитель, выигрыш → базовая, ничья по draw_policy; одно правило mg_rule'
+          git push origin HEAD:fix/martingale-direction
