@@ -12,6 +12,7 @@ from signal_parser import parse_signal, quick_parse, STRUCTURED_SIGNAL_RX, PAIR_
 from session_parser import parse_session, parse_report, parse_shot_caption, CAP_PAIR
 from hub import po_for, tg_for
 from auth import access_info
+import mg_rule
 import plan_branch
 import prices
 import result_guard
@@ -42,12 +43,9 @@ def calc_amount(strategy: str, s: dict, balance: float, mg_step: int) -> float:
     return round(min(max(1.0, a), balance), 2)
 
 
-def next_mg_step(step: int, result: str, max_steps: int) -> int:
-    if result == "win":
-        return 0
-    if result == "loss":
-        return 0 if step + 1 > max_steps else step + 1
-    return step
+def next_mg_step(step: int, result: str, max_steps: int, draw_policy=None) -> int:
+    """Martingale step after a settled row: LOSS → +1, WIN → 0, DRAW by draw_policy (mg_rule — the one rule for every chain)."""
+    return mg_rule.next_step(step, result, max_steps, draw_policy)
 
 
 def entry_is_pending(entry_time: str | None, tz: str) -> bool:
@@ -1249,7 +1247,7 @@ async def run_first_entry(uid: str, sig_id: str, p: dict, s: dict, ch, ts: float
         profit = round(t["amount"] * payout / 100, 2) if res == "win" else (-t["amount"] if res == "loss" else 0.0)
         cur = await db.virtual_accounts.find_one({"user_id": uid, "strategy": t["strategy"]}, {"_id": 0})
         acc = await db.virtual_accounts.find_one_and_update(
-            {"user_id": uid, "strategy": t["strategy"]}, {"$inc": {"balance": profit}, "$set": {"mg_step": next_mg_step(cur["mg_step"], res, s["mg_max_steps"])}},
+            {"user_id": uid, "strategy": t["strategy"]}, {"$inc": {"balance": profit}, "$set": {"mg_step": next_mg_step(cur["mg_step"], res, s["mg_max_steps"], s.get("draw_policy"))}},
             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         await db.trades.update_one({"id": t["id"]}, {"$set": {
             "close_price": close_p, "close_price_source": close_src, "price_source": f"вход: {src}; выход: {close_src}", "status": "closed",
@@ -2298,14 +2296,23 @@ async def sync_virtual_to_broker(uid: str, sig_id: str, s: dict) -> None:
         await result_repair.fix_row(v, "sync_virtual_to_broker", note)
 
 
-async def overlap_amount(uid: str, p: dict, kind: str, strategy, balance: float):
+async def overlap_amount(uid: str, p: dict, kind: str, strategy, balance: float, base=None, draw_policy=None):
+    """Overlap stake from the previous leg's own row (mg_rule.chain_stake): ×multiplier only after its LOSS (or while it is still
+    open — the branch decided it); after its WIN the base stake; after a DRAW the same stake (refund_same_step)."""
     q = {"user_id": uid, "signal_id": p["overlap"]["prev_signal_id"], "kind": kind}
     if strategy:
         q["strategy"] = strategy
     prev = await db.trades.find_one(q, {"_id": 0})
     if not prev:
         return None
-    return round(min(prev["amount"] * p["overlap"]["multiplier"], balance), 2)
+    res = mg_rule.row_result(prev) if prev.get("status") == "closed" else None
+    if res == "win" and base is None:
+        base = prev["amount"]
+    amount = mg_rule.chain_stake(prev["amount"], res, p["overlap"]["multiplier"], base, draw_policy)
+    if res in ("win", "draw"):
+        log.info("overlap %s after %s of the previous leg %s: stake %.2f (not ×%s)", p["overlap"].get("prev_signal_id"), res, prev.get("id"),
+                 amount, p["overlap"]["multiplier"])
+    return round(min(amount, balance), 2)
 
 
 async def wait_source_trades(uid: str, p: dict, kind: str) -> None:
@@ -2451,7 +2458,8 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
         if p.get("manual_amount"):
             amount = round(min(p["manual_amount"], acc["balance"]), 2)
         elif p.get("overlap"):
-            amount = await overlap_amount(uid, p, "virtual", st, acc["balance"])
+            amount = await overlap_amount(uid, p, "virtual", st, acc["balance"], round(min(calc_amount(st, s, acc["balance"], 0) * ctx["mult"], acc["balance"]), 2),
+                                          s.get("draw_policy"))
         else:
             amount = round(min(calc_amount(st, s, acc["balance"], 0 if series else acc["mg_step"]) * ctx["mult"], acc["balance"]), 2)
         if not amount or amount < 1:
@@ -2513,7 +2521,7 @@ async def run_virtual(ctx: dict, p: dict, s: dict):
             pass  # the series chain sets the stake; a Goodtrade/twin leg never moves the account's martingale step
         elif not t["overlap"]:
             acc = await db.virtual_accounts.find_one({"user_id": uid, "strategy": t["strategy"]}, {"_id": 0})
-            upd["$set"] = {"mg_step": next_mg_step(acc["mg_step"], res, s["mg_max_steps"])}
+            upd["$set"] = {"mg_step": next_mg_step(acc["mg_step"], res, s["mg_max_steps"], s.get("draw_policy"))}
         elif res == "win" or series_end(p, s):
             upd["$set"] = {"mg_step": 0}
         acc = await db.virtual_accounts.find_one_and_update(
@@ -2769,7 +2777,8 @@ async def run_real(ctx: dict, p: dict, s: dict):
     elif chmg:
         amount = round(min(max(1.0, balance * float(ch.get("mg_pct") or 1) / 100 * float(ch.get("mg_mult") or 2) ** step) * ctx["mult"], balance), 2)
     elif p.get("overlap"):
-        amount = await overlap_amount(uid, p, "pocket", None, balance)
+        amount = await overlap_amount(uid, p, "pocket", None, balance, round(min(calc_amount(s["strategy"], s, balance, 0) * ctx["mult"], balance), 2),
+                                      s.get("draw_policy"))
         if not amount and p.get("candle_entry"):
             amount = round(min(calc_amount(s["strategy"], s, balance, step) * ctx["mult"] * p["overlap"]["multiplier"] ** p["overlap"]["depth"], balance), 2)
         if not amount:
@@ -2880,10 +2889,10 @@ async def run_real(ctx: dict, p: dict, s: dict):
         pass  # the series chain sets the next stake (overlap only after a loss, base after a win or a fully lost series)
     elif chmg:
         steps = dict((await get_settings(uid)).get("ch_mg_steps") or {})
-        steps[mg_key] = next_mg_step(step, res, int(ch.get("mg_steps") or 3))
+        steps[mg_key] = next_mg_step(step, res, int(ch.get("mg_steps") or 3), s.get("draw_policy"))
         await update_settings(uid, {"ch_mg_steps": steps})
     elif s["strategy"].endswith("_martingale") or s["strategy"] == "martingale":
-        nxt = next_mg_step(step, res, s["mg_max_steps"]) if not p.get("overlap") else 0 if res == "win" or (series_end(p, s) and po.is_demo is True) else None
+        nxt = next_mg_step(step, res, s["mg_max_steps"], s.get("draw_policy")) if not p.get("overlap") else 0 if res == "win" or (series_end(p, s) and po.is_demo is True) else None
         if nxt is not None:
             await (poaccounts.set_step(uid, acc["id"], nxt) if acc else update_settings(uid, {"real_mg_step": nxt}))
     return None
