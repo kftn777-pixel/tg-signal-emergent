@@ -38,7 +38,8 @@ def test_generated_goodtrade_messages_use_future_msk_times_and_session_format(tz
     assert all(p["type"] == "open" and p["plan_win"] and p["plan_loss"] for p in parsed_entries)
     assert all(p["time"] for p in parsed_entries)
     assert not parsed_entries[0].get("overlap")
-    assert all(p["overlap"] for p in parsed_entries[1:])
+    # overlap only after a «Минус» (index 1 reports a loss → entry 2 is the overlap); after «С первого раза» a new trade (02.01 fix)
+    assert [bool(p.get("overlap")) for p in parsed_entries] == [False, False, True, False]
     assert parse_report("С первого раза")["result"] == "win"
     assert parse_report("Минус")["result"] == "loss"
 

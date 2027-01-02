@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from auth import get_current_user
 from db import STRATEGIES, db, get_settings, iso, update_settings
+import mg_rule
 
 router = APIRouter(prefix="/api")
 log = logging.getLogger("test_session")
@@ -44,7 +45,8 @@ def _messages(tz: str) -> list[tuple[str, datetime]]:
     for index in range(4):
         direction = rng.choice(("покупку", "продажу"))
         opposite = "продажу" if direction == "покупку" else "покупку"
-        overlap = "перекрытие " if index else ""
+        # the trader overlaps only after a LOSS: the previous report was «Минус» (odd index) → this entry is an overlap
+        overlap = "перекрытие " if index and index % 2 == 0 else ""
         entry_at = (signal_at + timedelta(minutes=1)).replace(second=0, microsecond=0)
         if entry_at <= signal_at:
             entry_at += timedelta(minutes=1)
@@ -154,10 +156,12 @@ async def run_test_virtual(ctx: dict, parsed: dict, settings: dict) -> None:
             previous = await db.trades.find_one(
                 {"user_id": uid, "signal_id": parsed["overlap"]["prev_signal_id"], "kind": "virtual",
                  "strategy": strategy, "test_session": True},
-                {"_id": 0, "amount": 1},
+                {"_id": 0, "amount": 1, "result": 1},
             )
             if previous:
-                amount = min(previous["amount"] * parsed["overlap"]["multiplier"], balance)
+                # × multiplier only after the previous leg's LOSS; after its WIN the base stake (it used to multiply after every leg)
+                amount = min(mg_rule.chain_stake(previous["amount"], mg_rule.row_result(previous), parsed["overlap"]["multiplier"], amount,
+                                                 settings.get("draw_policy")), balance)
         trade = engine.base_trade(ctx, parsed, "virtual", strategy, amount, 0)
         profit = round(amount * payout / 100, 2) if result == "win" else -amount
         trade.update({"test_session": True, "status": "closed", "result": result, "profit": profit,

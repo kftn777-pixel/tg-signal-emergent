@@ -45,7 +45,8 @@ async def stake(uid: str, ctx: dict, p: dict, s: dict, acc: dict, engine) -> flo
     if p.get("manual_amount"):
         return round(min(p["manual_amount"], acc["balance"]), 2)
     if p.get("overlap"):
-        return await engine.overlap_amount(uid, p, "virtual", engine.REAL_SHADOW_STRATEGY, acc["balance"]) or 0
+        base = round(min(engine.calc_amount(effective_strategy(s), s, acc["balance"], 0) * ctx["mult"], acc["balance"]), 2)
+        return await engine.overlap_amount(uid, p, "virtual", engine.REAL_SHADOW_STRATEGY, acc["balance"], base, s.get("draw_policy")) or 0
     st = effective_strategy(s)
     # Goodtrade/twin series leg: the series chain is the stake source — a new trade always at the base stake (step 0)
     step = 0 if p.get("session") else acc["mg_step"]
@@ -205,7 +206,7 @@ async def run_real_shadow(ctx: dict, p: dict, s: dict, delay_s: float):
         pass  # series legs: the stake comes from the series chain, the account's martingale step is not touched
     elif not t["overlap"]:
         cur = await db.real_shadow_accounts.find_one({"user_id": uid}, {"_id": 0}) or acc
-        upd["$set"] = {"mg_step": engine.next_mg_step(cur["mg_step"], res, s["mg_max_steps"])}
+        upd["$set"] = {"mg_step": engine.next_mg_step(cur["mg_step"], res, s["mg_max_steps"], s.get("draw_policy"))}
     elif res == "win":
         upd["$set"] = {"mg_step": 0}
     after = await db.real_shadow_accounts.find_one_and_update({"user_id": uid}, upd, projection={"_id": 0}, return_document=True)
