@@ -1,0 +1,27 @@
+name: apply-sep-accounts
+on:
+  push:
+    branches: [feat/separate-virtual-accounts]
+    paths: ['.github/workflows/apply-sep-accounts.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/separate-virtual-accounts
+      - name: Install checked whole files
+        env:
+          URL: https://customer-assets-lxgj4vgw.emergentagent.net/wingman/0e3d7345-3788-437a-84d3-e69346ef1d14/attachments/fe5de4cba4b24fadbcfbc9d59220b376_sep_accounts.tgz
+          SHA: 50227d9bed90afae01c8c9c8532571f2e25a52d8639fc58af6ba36e3f49e6b47
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 "$URL" -o /tmp/sa.tgz
+          echo "$SHA  /tmp/sa.tgz" | sha256sum -c -
+          tar -xzf /tmp/sa.tgz -C .
+          git rm -q .github/workflows/apply-sep-accounts.yml
+          git add backend/account_branch.py backend/focus.py backend/result_repair.py backend/server.py backend/tests/test_goodtrade_account_branches.py frontend/src/components/VirtualDemo.jsx
+          git -c user.name=wingman -c user.email=wingman@users.noreply.github.com commit -m 'Отдельные виртуальные счета веток: GOODTRADE / двойник / симуляция'
+          git push origin HEAD:feat/separate-virtual-accounts
